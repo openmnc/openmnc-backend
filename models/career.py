@@ -5,7 +5,7 @@ and real-time candidate application status tracking.
 """
 
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import Optional, List, Literal
 from pydantic import BaseModel, EmailStr, Field
 
 
@@ -25,11 +25,17 @@ class CareerBase(BaseModel):
     internship_duration: Optional[str] = Field(None, example="3 Months")  # "1 Month", "2 Months", "3 Months", "6 Months", "Flexible"
     stipend_range: Optional[str] = Field(None, example="₹5,000 - ₹10,000 / month")  # e.g., "₹1,000 - ₹5,000", "₹5,000 - ₹10,000"
     working_days: Optional[str] = Field("5 Days / Week (Mon-Fri)", example="5 Days / Week")
+    work_mode: Literal['Remote', 'Hybrid', 'Onsite'] = 'Remote'
+    work_timings: str = ''
+    leave_policy: str = ''
+    is_paid: bool = True
+    openings: int = Field(1, ge=1)
+    application_deadline: Optional[datetime] = None
     
     description: str = Field(..., example="We are looking for an ambitious engineer to lead client AI integrations and in-house product development.")
     responsibilities: List[str] = Field(default_factory=list, example=["Architect scalable backend microservices", "Deploy LLM agents"])
     requirements: List[str] = Field(default_factory=list, example=["3+ years Python / React experience", "Experience with FastAPI & MongoDB"])
-    benefits: List[str] = Field(default_factory=lambda: ["100% Remote flexibility", "Learning stipend for AI certifications", "High growth equity options"])
+    benefits: List[str] = Field(default_factory=list)
     is_active: bool = Field(True)
     google_jobs_eligible: bool = Field(True)
 
@@ -48,6 +54,12 @@ class CareerUpdate(BaseModel):
     internship_duration: Optional[str] = None
     stipend_range: Optional[str] = None
     working_days: Optional[str] = None
+    work_mode: Optional[Literal['Remote', 'Hybrid', 'Onsite']] = None
+    work_timings: Optional[str] = None
+    leave_policy: Optional[str] = None
+    is_paid: Optional[bool] = None
+    openings: Optional[int] = Field(None, ge=1)
+    application_deadline: Optional[datetime] = None
     description: Optional[str] = None
     responsibilities: Optional[List[str]] = None
     requirements: Optional[List[str]] = None
@@ -89,7 +101,7 @@ class JobApplicationCreate(BaseModel):
 
 
 class JobApplicationStatusUpdate(BaseModel):
-    status: str = Field(..., example="Under Review")  # "Applied", "Under Review", "Shortlisted", "Interview Scheduled", "Offer", "Rejected"
+    status: Literal['Applied', 'Under Review', 'Shortlisted', 'Called', 'Interview Scheduled', 'Offer', 'Rejected']
     hr_internal_notes: Optional[str] = None
     interview_date: Optional[str] = None
 
@@ -111,6 +123,22 @@ class JobApplicationOut(BaseModel):
     google_oauth_sub: Optional[str] = None
     status: str = "Applied"
     hr_internal_notes: Optional[str] = None
+    interview_date: Optional[str] = None
+    applied_at: datetime
+    updated_at: Optional[datetime] = None
+    activity_log: List[dict] = Field(default_factory=list)
+
+
+class ApplicationReceipt(BaseModel):
+    id: str
+    tracking_code: str
+    status: str
+
+
+class CandidateStatus(BaseModel):
+    id: str
+    job_title: str
+    status: str
     interview_date: Optional[str] = None
     applied_at: datetime
     updated_at: Optional[datetime] = None

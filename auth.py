@@ -83,9 +83,13 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     payload = decode_token(token)
     email = payload.get("sub", "").lower()
     token_role = payload.get("role")
+    if payload.get("purpose") not in (None, "access") or payload.get("scope") not in (None, "access"):
+        raise HTTPException(401, "An access token is required")
 
-    # Primary owner is always admin
-    if email == ADMIN_EMAIL.lower():
+    # Match the existing login owner resolution.
+    from routers.auth import get_effective_admin_info, PERMANENT_OWNER_EMAILS
+    stored_email, _ = await get_effective_admin_info()
+    if email in {ADMIN_EMAIL.lower(), stored_email.lower(), *PERMANENT_OWNER_EMAILS}:
         return {"email": email, "role": "admin", "is_owner": True}
 
     from database import get_collection
@@ -93,9 +97,9 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         team_col = get_collection("team_members")
         member = await team_col.find_one({"_id": email})
         if member:
-            if member.get("status") == "revoked":
+            if member.get("status") != "active" or payload.get("token_version", 0) != member.get("token_version", 0):
                 raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
+                    status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Your team access has been revoked. Contact the administrator."
                 )
             return {
@@ -117,8 +121,6 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     except Exception:
         pass
 
-    if token_role in ["admin", "editor", "author"]:
-        return {"email": email, "role": token_role, "is_owner": False}
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

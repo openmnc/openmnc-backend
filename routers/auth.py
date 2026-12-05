@@ -59,6 +59,11 @@ def get_frontend_url(request: Optional[Request] = None) -> str:
     return "https://www.openmnc.com"
 
 
+async def issue_access_token(data: dict) -> str:
+    member = await get_collection("team_members").find_one({"_id": data["sub"].lower()})
+    return create_access_token({**data, "purpose": "access", "token_version": (member or {}).get("token_version", 0)})
+
+
 class OtpRequest(BaseModel):
     email: EmailStr
 
@@ -307,7 +312,7 @@ async def otp_login(req: OtpLoginRequest):
     await invites_col.update_one({"email": email_clean}, {"$set": {"accepted": True, "accepted_at": now_iso}})
 
     # Issue JWT Token
-    access_token = create_access_token(data={"sub": email_clean, "role": role})
+    access_token = await issue_access_token(data={"sub": email_clean, "role": role})
 
     return {
         "status": "ok",
@@ -344,7 +349,7 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
                 detail="Invalid credentials. Please verify your email and password.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        access_token = create_access_token(data={"sub": input_email, "role": "admin"})
+        access_token = await issue_access_token(data={"sub": input_email, "role": "admin"})
         return {"access_token": access_token, "token_type": "bearer", "role": "admin", "email": input_email}
 
     # 2. Team Members check (MongoDB collection: team_members)
@@ -358,7 +363,7 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
             if member_hash and verify_password(form_data.password, member_hash):
                 role = member.get("role", "editor")
                 await col.update_one({"_id": input_email}, {"$set": {"last_login": datetime.now(timezone.utc).isoformat()}})
-                access_token = create_access_token(data={"sub": input_email, "role": role})
+                access_token = await issue_access_token(data={"sub": input_email, "role": role})
                 return {"access_token": access_token, "token_type": "bearer", "role": role, "email": input_email}
     except HTTPException:
         raise
@@ -400,7 +405,7 @@ async def google_login(req: GoogleLoginRequest):
 
     # 1. Primary Owner is always admin
     if email_clean == stored_admin_email or email_clean == ADMIN_EMAIL.lower():
-        access_token = create_access_token(data={"sub": email_clean, "role": "admin"})
+        access_token = await issue_access_token(data={"sub": email_clean, "role": "admin"})
         return {"access_token": access_token, "token_type": "bearer", "email": email_clean, "role": "admin"}
 
     # 2. Check team_members
@@ -411,7 +416,7 @@ async def google_login(req: GoogleLoginRequest):
             raise HTTPException(status_code=403, detail="Your team access has been revoked by an administrator.")
         role = member.get("role", "editor")
         await team_col.update_one({"_id": email_clean}, {"$set": {"last_login": datetime.now(timezone.utc).isoformat(), "status": "active"}})
-        access_token = create_access_token(data={"sub": email_clean, "role": role})
+        access_token = await issue_access_token(data={"sub": email_clean, "role": role})
         return {"access_token": access_token, "token_type": "bearer", "email": email_clean, "role": role}
 
     # 3. Check pending team_invitations (Auto-accept via Google)
@@ -437,7 +442,7 @@ async def google_login(req: GoogleLoginRequest):
             upsert=True,
         )
         await invites_col.update_one({"_id": invite["_id"]}, {"$set": {"accepted": True, "accepted_at": now_iso}})
-        access_token = create_access_token(data={"sub": email_clean, "role": role})
+        access_token = await issue_access_token(data={"sub": email_clean, "role": role})
         return {"access_token": access_token, "token_type": "bearer", "email": email_clean, "role": role}
 
     raise HTTPException(
@@ -749,7 +754,7 @@ async def accept_invitation(req: AcceptInviteRequest):
 
     await invites_col.update_one({"_id": invite["_id"]}, {"$set": {"accepted": True, "accepted_at": now_iso}})
 
-    access_token = create_access_token(data={"sub": email_clean, "role": role})
+    access_token = await issue_access_token(data={"sub": email_clean, "role": role})
     return {
         "status": "ok",
         "message": f"Welcome to OpenMNC! You have joined as {role.upper()}.",
@@ -784,7 +789,7 @@ async def revoke_team_member(email: str, user: dict = Depends(require_admin)):
 
     await team_col.update_one(
         {"_id": email_clean},
-        {"$set": {"status": "revoked", "revoked_at": datetime.now(timezone.utc).isoformat()}},
+        {"$set": {"status": "revoked", "revoked_at": datetime.now(timezone.utc).isoformat()}, "$inc": {"token_version": 1}},
     )
     await invites_col.delete_many({"email": email_clean})
 
@@ -842,7 +847,7 @@ async def setup_initial_admin(req: InitAdminRequest):
         },
         upsert=True,
     )
-    access_token = create_access_token(data={"sub": user_email, "role": "admin"})
+    access_token = await issue_access_token(data={"sub": user_email, "role": "admin"})
     return {
         "status": "ok",
         "message": f"Admin credentials successfully initialized for {user_email}!",

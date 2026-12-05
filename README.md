@@ -128,3 +128,18 @@ curl http://localhost:8000/robots.txt
 3. Build command: `pip install -r requirements.txt`
 4. Start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`
 5. Configure all environment variables in the Render Environment Dashboard.
+
+
+## Admin publishing and storage verification (2026-12-05)
+
+The CMS writes job and blog records to MongoDB and uploads images/resumes to Cloudinary. Resume upload now fails explicitly when storage is unavailable; it does not silently save to ephemeral server disk. Public careers/blog pages no longer substitute hardcoded records for empty or failed API responses. Job mutations invalidate the server cache and public publishing requests bypass browser memory caching.
+
+Job editors in both frontend and standalone admin support publication state, paid/unpaid, salary/stipend, work mode, schedule, leave policy, deadline, openings, responsibilities, requirements and benefits. Blogs support draft/public state, image preview, alt text and SEO description. The standalone admin entry point has been repaired to use only its own admin routes.
+
+Application tracking requires the email and private tracking code returned once on submission. Only a hash is stored. Candidates must retain this code; older applications and lost codes require HR assistance. Public tracking omits internal HR notes, resume links and activity history. HR status updates append an attributed timestamped history. Account revocation increments a token version, so earlier sessions remain invalid after reactivation.
+
+Validation completed: 11 backend regression tests, 5 Playwright portal tests (including 390, 768 and 1440 pixel editor layouts), both production builds, real MongoDB job/application/tracking operations in an isolated database, and a real Cloudinary image/blog publishing round trip. All temporary live verification records and the uploaded test photo were removed. Production content was not changed.
+
+Run regression tests from backend: `python -m unittest discover -s tests -v`. Run portal UI tests from frontend: `npx playwright test tests/admin-portal.spec.js`. Build each app using `npm run build` in its own directory.
+
+Deployment is still required to apply these local changes to the public website. The reference proposal's new employee EMS/encrypted vault, rewards, granular per-field permissions and configurable event email routing are not implemented by this publishing repair. The admin currently retains its existing admin/editor/author role model. No email-delivery claim is made by the integration tests.

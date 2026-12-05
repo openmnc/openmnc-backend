@@ -6,6 +6,9 @@ Zero binary blobs, zero base64 strings in MongoDB.
 """
 
 import os
+import asyncio
+from dotenv import load_dotenv
+load_dotenv()
 import logging
 from typing import Dict, Any, Optional
 
@@ -45,7 +48,7 @@ async def upload_image_to_cloudinary(
         )
 
         # Upload binary stream
-        response = cloudinary.uploader.upload(
+        response = await asyncio.to_thread(cloudinary.uploader.upload,
             file_bytes,
             folder=folder,
             resource_type="image",
@@ -88,10 +91,10 @@ async def upload_document_to_cloudinary(
             secure=True,
         )
 
-        response = cloudinary.uploader.upload(
+        response = await asyncio.to_thread(cloudinary.uploader.upload,
             file_bytes,
             folder=folder,
-            resource_type="auto",
+            resource_type="raw",
             public_id=f"resume_{filename}",
             overwrite=True,
         )
@@ -101,7 +104,19 @@ async def upload_document_to_cloudinary(
             "public_id": response.get("public_id"),
             "format": response.get("format"),
             "bytes": response.get("bytes"),
+            "resource_type": response.get("resource_type", "raw"),
         }
     except Exception as e:
         logger.error(f"[Cloudinary] Document upload failed: {e}")
         raise RuntimeError(f"Cloudinary document upload failed: {str(e)}")
+
+
+async def delete_cloudinary_asset(public_id: str, resource_type: str):
+    import cloudinary
+    import cloudinary.uploader
+    cloudinary.config(cloud_name=CLOUDINARY_CLOUD_NAME, api_key=CLOUDINARY_API_KEY,
+                      api_secret=CLOUDINARY_API_SECRET, secure=True)
+    result = await asyncio.to_thread(cloudinary.uploader.destroy, public_id,
+                                    resource_type=resource_type, invalidate=True)
+    if result.get("result") not in {"ok", "not found"}:
+        raise RuntimeError("Storage deletion did not complete")

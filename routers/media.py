@@ -22,14 +22,16 @@ async def upload_media(
     Uploads an image file to Cloudinary CDN (admin/HR only).
     Returns the secure HTTPS URL to be saved in blog/service documents.
     """
-    if not file.content_type.startswith("image/"):
+    if file.content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only image files (JPEG, PNG, WebP, SVG, GIF) are accepted.",
+            detail="Only image files (JPEG, PNG, WebP, GIF) are accepted.",
         )
 
     # Read binary bytes into memory for upload
-    content = await file.read()
+    content = await file.read(10 * 1024 * 1024 + 1)
+    if not content:
+        raise HTTPException(400, "The uploaded image is empty.")
     if len(content) > 10 * 1024 * 1024:  # 10MB limit
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -54,5 +56,19 @@ async def upload_media(
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Upload to Cloudinary failed: {str(e)}",
+            detail="Image storage failed. Please retry or check storage configuration.",
         )
+
+
+@router.get("/status")
+async def connection_status(user: dict = Depends(require_author)):
+    from database import get_database
+    import asyncio
+    database_ok = False
+    try:
+        await asyncio.wait_for(get_database().command("ping"), timeout=5)
+        database_ok = True
+    except Exception:
+        pass
+    return {"database": "connected" if database_ok else "unavailable",
+            "photo_storage": "configured" if is_cloudinary_configured() else "not configured"}

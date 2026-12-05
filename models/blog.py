@@ -16,7 +16,8 @@ class BlogBase(BaseModel):
     target_audience: str = Field("Founders & Solopreneurs", example="Founders & Solopreneurs")  # "12th-Pass Students", "Business Owners", etc.
     excerpt: str = Field(..., max_length=400, example="Step-by-step blueprint on requirement analysis, prototyping, ASO, and marketing.")
     content: str = Field(..., example="Full markdown/html content of the article...")
-    cover_image: Optional[str] = Field("https://images.unsplash.com/photo-1519389950473-47ba0277781c?auto=format&fit=crop&w=1200&q=80")
+    cover_image: Optional[str] = None
+    cover_alt: Optional[str] = None
     author_name: str = Field("Amit Barai", example="Amit Barai")
     author_role: str = Field("Founder & Director, OpenMNC LLP", example="Founder & Director, OpenMNC LLP")
     tags: List[str] = Field(default_factory=list, example=["App Development", "ASO", "Startup Guide"])
@@ -47,6 +48,7 @@ class BlogUpdate(BaseModel):
     excerpt: Optional[str] = None
     content: Optional[str] = None
     cover_image: Optional[str] = None
+    cover_alt: Optional[str] = None
     author_name: Optional[str] = None
     author_role: Optional[str] = None
     tags: Optional[List[str]] = None

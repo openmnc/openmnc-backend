@@ -160,3 +160,11 @@ async def ping():
 async def robots_txt():
     """robots.txt — welcoming all major crawlers and AI bots."""
     return ROBOTS_TXT
+
+
+@app.middleware("http")
+async def private_response_cache_control(request, call_next):
+    response = await call_next(request)
+    if request.headers.get("authorization") or request.headers.get("x-tracking-code"):
+        response.headers["Cache-Control"] = "no-store"
+    return response

@@ -15,8 +15,11 @@ from typing import Optional, List
 import os
 import re
 import uuid
+import secrets
+import hashlib
+import logging
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, File, Header, status
 from pydantic import EmailStr
 
 from auth import get_current_admin, require_editor
@@ -26,6 +29,7 @@ from webhook_service import trigger_deploy_hook
 from cloudinary_service import is_cloudinary_configured, upload_document_to_cloudinary
 from cache import get_cached, set_cached, invalidate_cache
 from models.career import (
+    ApplicationReceipt, CandidateStatus,
     CareerCreate,
     CareerOut,
     CareerUpdate,
@@ -53,18 +57,18 @@ async def list_jobs(
     job_type: Optional[str] = Query(None),
 ):
     """Return all active job openings (public), cached in RAM."""
-    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+    response.headers["Cache-Control"] = "no-store"
     cache_key = f"careers:{department}:{job_type}"
     cached = get_cached(cache_key)
     if cached is not None:
         return cached
 
     col = get_collection("careers")
-    query: dict = {"is_active": True}
+    query: dict = {"is_active": True, "$or": [{"application_deadline": None}, {"application_deadline": {"$gt": datetime.now(timezone.utc)}}]}
     if department:
-        query["department"] = {"$regex": f"^{department}$", "$options": "i"}
+        query["department"] = {"$regex": f"^{re.escape(department)}$", "$options": "i"}
     if job_type:
-        query["type"] = {"$regex": f"^{job_type}$", "$options": "i"}
+        query["type"] = {"$regex": f"^{re.escape(job_type)}$", "$options": "i"}
 
     cursor = col.find(query).sort("posted_at", -1)
     data = [_serialize(doc) async for doc in cursor]
@@ -87,7 +91,7 @@ async def get_job(job_id: str):
     if not ObjectId.is_valid(job_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid job ID")
 
-    doc = await col.find_one({"_id": ObjectId(job_id)})
+    doc = await col.find_one({"_id": ObjectId(job_id), "is_active": True})
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
     return _serialize(doc)
@@ -111,6 +115,7 @@ async def create_job(
 
     result = await col.insert_one(data)
     created = await col.find_one({"_id": result.inserted_id})
+    invalidate_cache("careers")
     asyncio.create_task(trigger_deploy_hook(f"Job Opening Created: {payload.title}"))
     return _serialize(created)
 
@@ -126,7 +131,7 @@ async def update_job(
     if not ObjectId.is_valid(job_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid job ID")
 
-    update_data = {k: v for k, v in payload.model_dump().items() if v is not None}
+    update_data = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None or k == "application_deadline"}
     if not update_data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No fields provided to update")
 
@@ -138,6 +143,7 @@ async def update_job(
     )
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
+    invalidate_cache("careers")
     asyncio.create_task(trigger_deploy_hook(f"Job Opening Updated: {job_id}"))
     return _serialize(doc)
 
@@ -155,6 +161,7 @@ async def delete_job(
     result = await col.delete_one({"_id": ObjectId(job_id)})
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
+    invalidate_cache("careers")
     asyncio.create_task(trigger_deploy_hook(f"Job Opening Deleted: {job_id}"))
     return None
 
@@ -182,7 +189,9 @@ async def upload_candidate_resume(file: UploadFile = File(...)):
             detail=f"Unsupported file type '{ext}'. Please upload a PDF or Word document (.pdf, .doc, .docx)."
         )
 
-    content = await file.read()
+    content = await file.read(MAX_RESUME_SIZE + 1)
+    if not content:
+        raise HTTPException(400, "The uploaded file is empty.")
     if len(content) > MAX_RESUME_SIZE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -192,30 +201,22 @@ async def upload_candidate_resume(file: UploadFile = File(...)):
     clean_base = re.sub(r"[^a-zA-Z0-9_\-]", "_", os.path.splitext(file.filename or "resume")[0])
     safe_filename = f"{clean_base}_{uuid.uuid4().hex[:8]}{ext}"
 
-    # 1. Cloudinary upload if configured
-    if is_cloudinary_configured():
-        try:
-            result = await upload_document_to_cloudinary(content, safe_filename)
-            return {"url": result["url"], "filename": safe_filename, "storage": "cloudinary"}
-        except Exception as e:
-            # Fall back to local storage if Cloudinary fails
-            pass
-
-    # 2. Local uploads folder fallback
-    local_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads", "resumes")
-    os.makedirs(local_dir, exist_ok=True)
-    local_path = os.path.join(local_dir, safe_filename)
-    with open(local_path, "wb") as f:
-        f.write(content)
-
-    return {
-        "url": f"/uploads/resumes/{safe_filename}",
-        "filename": safe_filename,
-        "storage": "local",
-    }
+    if not is_cloudinary_configured():
+        raise HTTPException(503, "Resume storage is unavailable. Please use a Google Drive resume link.")
+    try:
+        result = await upload_document_to_cloudinary(content, safe_filename)
+        await get_collection("media_assets").insert_one({
+            "url": result["url"], "public_id": result["public_id"],
+            "resource_type": result.get("resource_type", "raw"),
+            "purpose": "resume", "created_at": datetime.now(timezone.utc),
+        })
+        return {"url": result["url"], "filename": safe_filename, "storage": "cloudinary"}
+    except Exception:
+        logging.getLogger(__name__).exception("Resume storage failed")
+        raise HTTPException(503, "Resume upload failed. Please retry or use a Google Drive link.")
 
 
-@router.post("/apply", response_model=JobApplicationOut, status_code=status.HTTP_201_CREATED)
+@router.post("/apply", response_model=ApplicationReceipt, status_code=status.HTTP_201_CREATED)
 async def submit_job_application(payload: JobApplicationCreate):
     """
     Candidate submits an application.
@@ -224,6 +225,25 @@ async def submit_job_application(payload: JobApplicationCreate):
     - Status set to 'Applied'.
     """
     data = payload.model_dump()
+    if not ObjectId.is_valid(payload.job_id):
+        raise HTTPException(400, "Please select a published opening.")
+    job = await get_collection("careers").find_one({"_id": ObjectId(payload.job_id), "is_active": True})
+    if not job:
+        raise HTTPException(409, "This opening is no longer accepting applications.")
+    deadline = job.get("application_deadline")
+    if deadline and deadline.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+        raise HTTPException(409, "The application deadline has passed.")
+    data["job_title"] = job["title"]
+    data["candidate_email"] = str(payload.candidate_email).strip().lower()
+    from urllib.parse import urlparse
+    for field in ["resume_google_drive_url", "resume_file_url", "portfolio_or_github_url", "linkedin_url"]:
+        value = data.get(field)
+        if value and (urlparse(value).scheme != "https" or not urlparse(value).netloc):
+            raise HTTPException(400, "Resume and portfolio links must use a valid HTTPS URL.")
+    if data.get("resume_file_url"):
+        asset = await get_collection("media_assets").find_one({"url": data["resume_file_url"], "purpose": "resume"})
+        if not asset:
+            raise HTTPException(400, "Please upload your resume again.")
 
     # Validation: Must have either uploaded resume or Google Drive link
     if not data.get("resume_google_drive_url") and not data.get("resume_file_url"):
@@ -234,6 +254,8 @@ async def submit_job_application(payload: JobApplicationCreate):
 
     app_col = get_collection("job_applications")
     now = datetime.now(timezone.utc)
+    tracking_code = secrets.token_urlsafe(32)
+    data["tracking_hash"] = hashlib.sha256(tracking_code.encode()).hexdigest()
     data["status"] = "Applied"
     data["applied_at"] = now
     data["updated_at"] = now
@@ -247,22 +269,23 @@ async def submit_job_application(payload: JobApplicationCreate):
     except Exception:
         pass
 
-    return _serialize(created)
+    return {"id": str(result.inserted_id), "tracking_code": tracking_code, "status": "Applied"}
 
 
-@router.get("/track/my-applications", response_model=List[JobApplicationOut])
+@router.get("/track/my-applications", response_model=List[CandidateStatus])
 async def track_candidate_applications(
-    email: EmailStr = Query(..., description="Candidate email used when applying"),
-    oauth_sub: Optional[str] = Query(None, description="Optional Google OAuth sub identifier"),
+    response: Response,
+    email: EmailStr = Query(...),
+    tracking_code: str = Header(..., alias="X-Tracking-Code", min_length=32, max_length=128),
 ):
     """
     Public candidate status tracker.
     Candidates can track real-time status of their applications (Applied, Under Review, Shortlisted, etc.).
     """
     app_col = get_collection("job_applications")
-    query: dict = {"candidate_email": email}
-    if oauth_sub:
-        query["$or"] = [{"candidate_email": email}, {"google_oauth_sub": oauth_sub}]
+    response.headers["Cache-Control"] = "no-store"
+    query = {"candidate_email": str(email).strip().lower(),
+             "tracking_hash": hashlib.sha256(tracking_code.encode()).hexdigest()}
 
     cursor = app_col.find(query).sort("applied_at", -1)
     return [_serialize(doc) async for doc in cursor]
@@ -309,7 +332,10 @@ async def update_application_status_admin(
 
     doc = await app_col.find_one_and_update(
         {"_id": ObjectId(application_id)},
-        {"$set": update_data},
+        {"$set": update_data, "$push": {"activity_log": {
+            "status": payload.status, "note": payload.hr_internal_notes or "",
+            "interview_date": payload.interview_date, "by": user["email"], "at": now,
+        }}},
         return_document=True,
     )
     if not doc:
@@ -327,6 +353,20 @@ async def delete_application_admin(
     if not ObjectId.is_valid(application_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid application ID")
 
+    application = await app_col.find_one({"_id": ObjectId(application_id)})
+    if not application:
+        raise HTTPException(404, "Application not found")
+    resume_url = application.get("resume_file_url")
+    if resume_url:
+        asset = await get_collection("media_assets").find_one({"url": resume_url, "purpose": "resume"})
+        shared = await app_col.count_documents({"resume_file_url": resume_url, "_id": {"$ne": ObjectId(application_id)}})
+        if asset and not shared:
+            from cloudinary_service import delete_cloudinary_asset
+            try:
+                await delete_cloudinary_asset(asset["public_id"], asset.get("resource_type", "raw"))
+                await get_collection("media_assets").delete_one({"_id": asset["_id"]})
+            except Exception:
+                raise HTTPException(503, "Resume deletion failed. Application retained; please retry.")
     result = await app_col.delete_one({"_id": ObjectId(application_id)})
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")

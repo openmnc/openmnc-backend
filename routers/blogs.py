@@ -4,6 +4,7 @@ Dynamic, AI-optimized blogging engine for OpenMNC LLP.
 """
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from typing import Optional, List
 
@@ -37,7 +38,7 @@ async def list_blogs(
     """
     Return all published blog posts (public), cached in RAM.
     """
-    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+    response.headers["Cache-Control"] = "no-store"
     cache_key = f"blogs:list:{category}:{search}:{limit}:{skip}"
     
     cached = get_cached(cache_key)
@@ -48,12 +49,12 @@ async def list_blogs(
     query: dict = {"is_published": True}
 
     if category and category.lower() != "all":
-        query["category"] = {"$regex": f"^{category}$", "$options": "i"}
+        query["category"] = {"$regex": f"^{re.escape(category)}$", "$options": "i"}
 
     if search:
         query["$or"] = [
-            {"title": {"$regex": search, "$options": "i"}},
-            {"excerpt": {"$regex": search, "$options": "i"}},
+            {"title": {"$regex": re.escape(search), "$options": "i"}},
+            {"excerpt": {"$regex": re.escape(search), "$options": "i"}},
             {"tags": {"$in": [search]}},
         ]
 
@@ -78,7 +79,7 @@ async def get_blog_by_slug(slug: str, response: Response):
     """
     Retrieve single blog post by slug (cached in RAM).
     """
-    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+    response.headers["Cache-Control"] = "no-store"
     cache_key = f"blog:{slug}"
     
     cached = get_cached(cache_key)
@@ -87,7 +88,7 @@ async def get_blog_by_slug(slug: str, response: Response):
 
     col = get_collection("blogs")
     doc = await col.find_one_and_update(
-        {"slug": slug},
+        {"slug": slug, "is_published": True},
         {"$inc": {"views_count": 1}},
         return_document=True,
     )
