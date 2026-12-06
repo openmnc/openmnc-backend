@@ -88,13 +88,14 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
  async def test_role_matched_alerts_and_configured_addresses(self):
   from notifications import recipients
   routes=AsyncMock();routes.find_one.return_value={'owner_cc':False,'active_module_members':False,'recipients':['external@example.com']}
-  team=[{'_id':'hr@example.com','role':'hr_operations','status':'active'},{'_id':'sales@example.com','role':'sales','status':'active'},{'_id':'counselor@example.com','role':'counselor','status':'active'}]
+  team=[{'_id':'hr@example.com','role':'hr_operations','status':'active'},{'_id':'sales@example.com','role':'sales','status':'active'},{'_id':'counselor@example.com','role':'counselor','status':'active'},{'_id':'editor@example.com','role':'editor','status':'active'}]
   members=AsyncMock();members.find=lambda *a:Cursor(team);members.find_one.side_effect=lambda q:next((m for m in team if m['_id']==q['_id']),None)
   def collection(name):return routes if name=='alert_routing' else members
   with patch('notifications.get_collection',side_effect=collection):
    self.assertEqual(set(await recipients('new_candidate',{})),{'hr@example.com','external@example.com'})
-   self.assertEqual(set(await recipients('new_lead',{})),{'sales@example.com','external@example.com'})
-   self.assertEqual(set(await recipients('new_career_guidance_lead',{})),{'counselor@example.com','external@example.com'})
+   self.assertEqual(set(await recipients('new_candidate_basic',{})),{'editor@example.com','external@example.com'})
+   self.assertEqual(set(await recipients('new_lead',{})),{'sales@example.com','external@example.com',__import__('notifications').ADMIN_EMAIL.lower()})
+   self.assertEqual(set(await recipients('new_career_guidance_lead',{})),{'counselor@example.com','external@example.com',__import__('notifications').ADMIN_EMAIL.lower()})
   self.assertEqual(await recipients('candidate_acknowledgement',{'email':'applicant@example.com'}),['applicant@example.com'])
  async def test_revoked_recipients_excluded(self):
   from notifications import recipients

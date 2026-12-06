@@ -34,7 +34,7 @@ async def get_alerts(user=Depends(require_owner)):
     from notifications import EVENT_MODULE
     routes=[]
     for event in EVENT_MODULE:
-        route=await get_collection('alert_routing').find_one({'_id':event}) or {'_id':event,'enabled':True,'owner_cc':True,'active_module_members':event=='candidate_updated','recipients':[]}
+        route=await get_collection('alert_routing').find_one({'_id':event}) or {'_id':event,'enabled':True,'owner_cc':event!='new_candidate_basic','active_module_members':False,'recipients':[]}
         route['event']=route.pop('_id'); routes.append(route)
     return {'routes':routes,'delivery_webhook_configured':bool(os.getenv('MAIL_WEBHOOK_SECRET')),'vault_configured':bool(os.getenv('VAULT_MASTER_KEY')),'inbound_webhook_url':'/api/admin/workspace/mail/inbound','delivery_webhook_url':'/api/admin/workspace/mail/events'}
 @router.put('/alerts/{event}')

@@ -288,13 +288,18 @@ async def _send_email(
     }
 
 
-async def send_otp_email(to_email: str, otp_code: str, user_name: Optional[str] = None) -> Dict[str, Any]:
+async def send_otp_email(to_email: str, otp_code: str, user_name: Optional[str] = None, purpose: str = "admin") -> Dict[str, Any]:
     """
     Sends a secure 6-digit OTP code to the verified administrator or invited team member.
     """
-    cfg = get_email_config()
-    subject = f"Your OpenMNC Verification Code: {otp_code}"
-    display_name = user_name or to_email.split("@")[0].capitalize()
+    from html import escape
+    from time import monotonic
+    started = monotonic()
+    candidate = purpose == "candidate"
+    subject = f"Your OpenMNC {'Candidate' if candidate else 'Admin'} Verification Code: {otp_code}"
+    display_name = escape(user_name or to_email.split("@")[0].capitalize())
+    destination = "candidate application tracker" if candidate else "OpenMNC Control Center"
+    validity = 15 if candidate else 10
 
     html_content = f"""
     <!DOCTYPE html>
@@ -340,11 +345,11 @@ async def send_otp_email(to_email: str, otp_code: str, user_name: Optional[str] 
           <div class="body">
             <h2 class="title">Your One-Time Passcode</h2>
             <p class="text">Hello <strong>{display_name}</strong>,</p>
-            <p class="text">Use the 6-digit verification code below to authorize your sign-in to the OpenMNC Control Center:</p>
+            <p class="text">Use the 6-digit verification code below to sign in to the {destination}:</p>
             
             <div class="otp-box">
               <div class="otp-code">{otp_code}</div>
-              <p class="otp-sub">Valid for 10 minutes. For security, never share this code with anyone.</p>
+              <p class="otp-sub">Valid for {validity} minutes. For security, never share this code with anyone.</p>
             </div>
 
             <p class="text">If you did not request this login attempt, please disregard this email. Your account remains protected.</p>
@@ -366,13 +371,17 @@ Hello {display_name},
 
 Your one-time verification passcode is: {otp_code}
 
-This code expires in 10 minutes. If you did not request this code, you can safely ignore this email.
+Use this code to sign in to the {destination}. It expires in {validity} minutes. If you did not request this code, you can safely ignore this email.
 
 OpenMNC Security Team
 https://www.openmnc.com
 """
 
-    return await _send_email(to_email, subject, html_content, text_content)
+    result = await _send_email(to_email, subject, html_content, text_content)
+    logger.info("OTP mail purpose=%s recipient=%s status=%s provider=%s messageId=%s elapsed_ms=%d",
+                purpose, to_email, result.get("status"), result.get("provider"), result.get("message_id"),
+                round((monotonic() - started) * 1000))
+    return result
 
 
 async def send_team_invite_email(

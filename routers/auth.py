@@ -245,10 +245,10 @@ async def request_login_otp(req: OtpRequest, background_tasks: BackgroundTasks):
 
     return {
         "status": "ok",
-        "message": f"Verification code dispatched to {email_clean}. Please check your inbox (and spam folder).",
+        "message": f"Your verification code is on its way to {email_clean}. It may take a few minutes to arrive in your inbox.",
         "email": email_clean,
         "expires_in_minutes": 10,
-        "dispatch_status": "dispatched",
+        "dispatch_status": "queued",
     }
 
 
@@ -932,7 +932,7 @@ async def forgot_password(req: ForgotPasswordRequest, background_tasks: Backgrou
 
     return {
         "status": "ok",
-        "message": f"Password reset OTP sent to {email_clean}. Please check your inbox.",
+        "message": f"Your password reset code is on its way to {email_clean}. It may take a few minutes to arrive in your inbox.",
         "dispatch_status": "dispatched",
     }
 

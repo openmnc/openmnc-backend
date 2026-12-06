@@ -9,7 +9,7 @@ Features:
 5. Full admin HR applicant management
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 
 import os
@@ -20,9 +20,11 @@ import hashlib
 import logging
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, UploadFile, File, Header, status
-from pydantic import EmailStr
+from pydantic import EmailStr, BaseModel, Field
+from jose import jwt, JWTError
+import hmac
 
-from auth import get_current_admin, require_editor
+from auth import get_current_admin, require_editor, create_access_token, JWT_SECRET, JWT_ALGORITHM
 from database import get_collection
 from google_service import append_candidate_to_google_sheet
 from webhook_service import trigger_deploy_hook
@@ -279,9 +281,10 @@ async def submit_job_application(payload: JobApplicationCreate):
 
     from notifications import enqueue_event
     await enqueue_event('new_candidate', {'summary': f"{data['candidate_name']} applied for {data['job_title']} ({data['candidate_email']}).", 'url':f'/admin/applications?candidate={result.inserted_id}'})
+    await enqueue_event('new_candidate_basic', {'summary': f"A new application was received for {data['job_title']}. The HR team has the applicant details and will review it.", 'url':'/admin/careers'})
     await enqueue_event('candidate_acknowledgement', {
         'email': data['candidate_email'],
-        'summary': f"Thank you, {data['candidate_name']}. We received your application.\n\nRole: {data['job_title']}\nStatus: Applied\nKeep your tracking code from the application page to check progress.",
+        'summary': f"Thank you, {data['candidate_name']}. We received your application.\n\nRole: {data['job_title']}\nStatus: Applied\n\nYour private tracking code: {tracking_code}\n\nKeep this code safe. You can also verify your email with a one-time code in the candidate tracker.",
         'url': '/careers/track',
     })
     # Trigger non-blocking sync to Google Sheets
@@ -293,11 +296,69 @@ async def submit_job_application(payload: JobApplicationCreate):
     return {"id": str(result.inserted_id), "tracking_code": tracking_code, "status": "Applied"}
 
 
+class CandidateOtpRequest(BaseModel):
+    email: EmailStr
+
+
+class CandidateOtpVerify(BaseModel):
+    email: EmailStr
+    otp: str = Field(pattern=r"^\d{6}$")
+
+
+def _candidate_otp_hash(email: str, code: str) -> str:
+    return hmac.new(JWT_SECRET.encode(), f"candidate:{email}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+@router.post("/track/request-otp")
+async def request_candidate_otp(payload: CandidateOtpRequest, background_tasks: BackgroundTasks):
+    """Send an email verification code only to an address with an application."""
+    email = str(payload.email).strip().lower()
+    message = "If an application matches this email, a verification code is on its way. Delivery may take a few minutes."
+    application = await get_collection("job_applications").find_one({"candidate_email": email})
+    if not application:
+        return {"message": message, "expires_in_minutes": 15}
+    now = datetime.now(timezone.utc)
+    collection = get_collection("candidate_tracker_otps")
+    existing = await collection.find_one({"_id": email})
+    if existing:
+        created = existing.get("created_at")
+        if created and (now - (created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created)).total_seconds() < 60:
+            raise HTTPException(429, "Please wait one minute before requesting another code")
+    code = f"{secrets.randbelow(900000) + 100000:06d}"
+    await collection.update_one({"_id": email}, {"$set": {
+        "code_hash": _candidate_otp_hash(email, code), "created_at": now,
+        "expires_at": now + timedelta(minutes=15), "attempts": 0,
+    }}, upsert=True)
+    from email_service import send_otp_email
+    background_tasks.add_task(send_otp_email, email, code, application.get("candidate_name"), "candidate")
+    return {"message": message, "expires_in_minutes": 15}
+
+
+@router.post("/track/verify-otp")
+async def verify_candidate_otp(payload: CandidateOtpVerify):
+    email = str(payload.email).strip().lower()
+    collection = get_collection("candidate_tracker_otps")
+    record = await collection.find_one({"_id": email})
+    now = datetime.now(timezone.utc)
+    if not record or record.get("attempts", 0) >= 5 or not record.get("expires_at"):
+        raise HTTPException(400, "Invalid or expired verification code")
+    expiry = record["expires_at"]
+    if (expiry.replace(tzinfo=timezone.utc) if expiry.tzinfo is None else expiry) <= now:
+        raise HTTPException(400, "Invalid or expired verification code")
+    if not hmac.compare_digest(record.get("code_hash", ""), _candidate_otp_hash(email, payload.otp)):
+        await collection.update_one({"_id": email}, {"$inc": {"attempts": 1}})
+        raise HTTPException(400, "Invalid or expired verification code")
+    await collection.delete_one({"_id": email})
+    token = create_access_token({"sub": email, "purpose": "candidate_tracker"}, expires_delta=timedelta(minutes=30))
+    return {"session_token": token, "expires_in_minutes": 30}
+
+
 @router.get("/track/my-applications", response_model=List[CandidateStatus])
 async def track_candidate_applications(
     response: Response,
     email: EmailStr = Query(...),
-    tracking_code: str = Header(..., alias="X-Tracking-Code", min_length=32, max_length=128),
+    tracking_code: Optional[str] = Header(None, alias="X-Tracking-Code", min_length=32, max_length=128),
+    candidate_session: Optional[str] = Header(None, alias="X-Candidate-Session"),
 ):
     """
     Public candidate status tracker.
@@ -305,8 +366,18 @@ async def track_candidate_applications(
     """
     app_col = get_collection("job_applications")
     response.headers["Cache-Control"] = "no-store"
-    query = {"candidate_email": str(email).strip().lower(),
-             "tracking_hash": hashlib.sha256(tracking_code.encode()).hexdigest()}
+    query = {"candidate_email": str(email).strip().lower()}
+    verified = False
+    if candidate_session:
+        try:
+            token = jwt.decode(candidate_session, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+            verified = token.get("purpose") == "candidate_tracker" and token.get("sub") == query["candidate_email"]
+        except JWTError:
+            verified = False
+    if not verified:
+        if not tracking_code:
+            raise HTTPException(401, "Tracking code or verified candidate session required")
+        query["tracking_hash"] = hashlib.sha256(tracking_code.encode()).hexdigest()
 
     cursor = app_col.find(query).sort("applied_at", -1)
     return [_serialize(doc) async for doc in cursor]

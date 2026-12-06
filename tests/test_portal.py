@@ -34,7 +34,25 @@ class PortalTests(unittest.TestCase):
     def tearDown(self): self.patch.stop(); self.notify_patch.stop()
     def test_email_alone_cannot_track(self):
         r=self.client.get('/api/careers/track/my-applications', params={'email':'a@example.com'})
-        self.assertEqual(r.status_code,422)
+        self.assertEqual(r.status_code,401)
+    def test_candidate_email_otp_opens_tracker_without_private_code(self):
+        self.col.find_one.side_effect=[{'candidate_email':'a@example.com','candidate_name':'Test Person'},None]
+        with patch('secrets.randbelow',return_value=123456), patch('email_service.send_otp_email',new=AsyncMock()) as sender:
+            request=self.client.post('/api/careers/track/request-otp',json={'email':'A@example.com'})
+        self.assertEqual(request.status_code,200,request.text)
+        sender.assert_awaited_once_with('a@example.com','223456','Test Person','candidate')
+        stored=self.col.update_one.call_args.args[1]['$set']
+        self.assertNotIn('223456',str(stored))
+        self.col.find_one.side_effect=None
+        self.col.find_one.return_value=stored
+        verified=self.client.post('/api/careers/track/verify-otp',json={'email':'a@example.com','otp':'223456'})
+        self.assertEqual(verified.status_code,200,verified.text)
+        self.col.find=lambda query: Cursor([{'_id':ObjectId(self.id),'job_title':'Engineer','status':'Applied','applied_at':self.now}])
+        result=self.client.get('/api/careers/track/my-applications',params={'email':'a@example.com'},headers={'X-Candidate-Session':verified.json()['session_token']})
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()[0]['status'],'Applied')
+        wrong=self.client.get('/api/careers/track/my-applications',params={'email':'other@example.com'},headers={'X-Candidate-Session':verified.json()['session_token']})
+        self.assertEqual(wrong.status_code,401)
     def test_resume_preview_uses_authorized_asset_download_and_inline_pdf(self):
         from unittest.mock import MagicMock
         self.col.find_one.side_effect=[{'_id':ObjectId(self.id),'resume_file_url':'https://res.cloudinary.com/example/raw/upload/resume.pdf'}, {'_id':ObjectId(),'asset_id':'asset-123','filename':'resume.pdf','purpose':'resume'}]
@@ -78,8 +96,9 @@ class PortalTests(unittest.TestCase):
         self.assertNotEqual(saved['tracking_hash'],r.json()['tracking_code'])
         from notifications import enqueue_event
         events=[call.args for call in enqueue_event.await_args_list]
-        self.assertTrue(any(event=='candidate_acknowledgement' and context['email']=='a@example.com' and 'Saved title' in context['summary'] for event,context in events))
+        self.assertTrue(any(event=='candidate_acknowledgement' and context['email']=='a@example.com' and 'Saved title' in context['summary'] and r.json()['tracking_code'] in context['summary'] for event,context in events))
         self.assertTrue(any(event=='new_candidate' and r.json()['id'] in context['url'] for event,context in events))
+        self.assertTrue(any(event=='new_candidate_basic' and 'a@example.com' not in context['summary'] and context['url']=='/admin/careers' for event,context in events))
     def test_status_is_validated(self):
         r=self.client.put(f'/api/careers/admin/applications/{self.id}/status',json={'status':'fake-stage'})
         self.assertEqual(r.status_code,422)
