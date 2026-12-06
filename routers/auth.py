@@ -1,3 +1,4 @@
+from permissions import require_owner
 """
 Auth router — /api/auth
 Includes login, OTP forgot password, OTP verification, password reset, and /me.
@@ -5,13 +6,15 @@ Includes login, OTP forgot password, OTP verification, password reset, and /me.
 
 import os
 import random
+import hashlib
+from pymongo.errors import DuplicateKeyError
 import secrets
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 import httpx
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Header, status
 from fastapi.security import OAuth2PasswordRequestForm
 from jose import jwt, JWTError
 
@@ -98,7 +101,7 @@ class GoogleLoginRequest(BaseModel):
 
 class TeamInviteRequest(BaseModel):
     email: EmailStr
-    role: str = Field("editor", pattern="^(admin|editor|author)$")
+    role: str = Field("editor", pattern="^(admin|editor|author|hr_operations|employee)$")
     name: Optional[str] = None
 
 
@@ -139,7 +142,6 @@ async def is_email_authorized_for_admin_or_team(email: str) -> tuple[bool, str, 
     allowed_admin_emails = {
         stored_admin_email.lower(),
         ADMIN_EMAIL.lower(),
-        os.getenv("SMTP_FROM_EMAIL", "").lower(),
         *PERMANENT_OWNER_EMAILS,
     }
     allowed_admin_emails.discard("")
@@ -211,7 +213,7 @@ async def request_login_otp(req: OtpRequest, background_tasks: BackgroundTasks):
     except Exception as e:
         logger.warning(f"Cooldown check error: {e}")
 
-    otp_code = str(random.randint(100000, 999999))
+    otp_code = str(secrets.randbelow(900000)+100000)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
 
     try:
@@ -221,6 +223,7 @@ async def request_login_otp(req: OtpRequest, background_tasks: BackgroundTasks):
             {
                 "$set": {
                     "otp": otp_code,
+                    "attempts": 0,
                     "role": role,
                     "name": name or "",
                     "expires_at": expires_at,
@@ -270,7 +273,10 @@ async def otp_login(req: OtpLoginRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail="Database lookup failed.")
 
+    if record and record.get("attempts",0)>=5:
+        raise HTTPException(429,"Too many incorrect attempts. Request a new code.")
     if not record or record.get("otp") != req.otp.strip():
+        if record: await col.update_one({"email":email_clean},{"$inc":{"attempts":1}})
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or incorrect 6-digit OTP code. Please verify and try again."
@@ -462,7 +468,7 @@ async def get_me(user: dict = Depends(get_current_user)):
 # ---------------------------------------------------------------------------
 
 @router.get("/team")
-async def list_team_and_invites(user: dict = Depends(require_admin)):
+async def list_team_and_invites(user: dict = Depends(require_owner)):
     """
     Tier 1 Admin only: Lists all team members and pending invitations.
     Owner accounts (amit@openmnc.com) are explicitly highlighted and protected.
@@ -486,6 +492,7 @@ async def list_team_and_invites(user: dict = Depends(require_admin)):
             "auth_provider": doc.get("auth_provider", "credentials"),
             "last_login": doc.get("last_login"),
             "is_owner": is_owner,
+            "permissions": __import__("permissions").effective_permissions(doc),
         })
 
     # Always ensure primary owner (amit@openmnc.com) is in members list if not present
@@ -527,7 +534,7 @@ async def invite_team_member(
     req: TeamInviteRequest,
     request: Request,
     background_tasks: BackgroundTasks,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_owner),
 ):
     """
     Tier 1 Admin only: Invites a team member with a specified role (editor, author, or admin).
@@ -621,7 +628,7 @@ async def resend_team_invitation(
     req: ResendInviteRequest,
     request: Request,
     background_tasks: BackgroundTasks,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_owner),
 ):
     """
     Tier 1 Admin only: Resends an existing pending invitation email via Brevo in BackgroundTasks.
@@ -768,7 +775,7 @@ async def accept_invitation(req: AcceptInviteRequest):
 # /team/... routes to prevent FastAPI matching "verify-invite", "accept-invite",
 # "resend-invite" etc. as the {email} path parameter (which causes "Method Not Allowed").
 @router.delete("/team/{email}")
-async def revoke_team_member(email: str, user: dict = Depends(require_admin)):
+async def revoke_team_member(email: str, user: dict = Depends(require_owner)):
     """
     Tier 1 Admin only: Revokes a team member's access or cancels an invitation.
     STRICT SECURITY RULE:
@@ -801,7 +808,10 @@ async def revoke_team_member(email: str, user: dict = Depends(require_admin)):
 # ---------------------------------------------------------------------------
 
 @router.post("/setup-admin")
-async def setup_initial_admin(req: InitAdminRequest):
+async def setup_initial_admin(req: InitAdminRequest, setup_secret: str = Header("", alias="X-Setup-Secret")):
+    expected=os.getenv("ADMIN_SETUP_SECRET", "")
+    if not expected or not secrets.compare_digest(expected,setup_secret):
+        raise HTTPException(403,"Initial setup requires the server bootstrap secret.")
     """
     Allow setting the admin credentials if not yet initialized.
     Accepts amit@openmnc.com or the owner's chosen admin email.
@@ -893,7 +903,7 @@ async def forgot_password(req: ForgotPasswordRequest, background_tasks: Backgrou
     except Exception as e:
         logger.warning(f"Cooldown check error: {e}")
 
-    otp_code = str(random.randint(100000, 999999))
+    otp_code = str(secrets.randbelow(900000)+100000)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
 
     try:
@@ -903,6 +913,7 @@ async def forgot_password(req: ForgotPasswordRequest, background_tasks: Backgrou
             {
                 "$set": {
                     "otp": otp_code,
+                    "attempts": 0,
                     "expires_at": expires_at,
                     "created_at": datetime.now(timezone.utc),
                 }
@@ -943,7 +954,10 @@ async def verify_otp(req: VerifyOtpRequest):
     except Exception:
         raise HTTPException(status_code=500, detail="Database lookup failed.")
 
+    if record and record.get("attempts",0)>=5:
+        raise HTTPException(429,"Too many incorrect attempts. Request a new code.")
     if not record or record.get("otp") != req.otp.strip():
+        if record: await col.update_one({"email":email_clean},{"$inc":{"attempts":1}})
         raise HTTPException(status_code=400, detail="Invalid or incorrect OTP code.")
 
     # Check expiration
@@ -987,24 +1001,20 @@ async def reset_password(req: ResetPasswordRequest):
     except JWTError:
         raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
 
-    new_hash = hash_password(req.new_password)
-
+    stored_owner, _ = await get_effective_admin_info()
+    owners={stored_owner.lower(),ADMIN_EMAIL.lower(),*PERMANENT_OWNER_EMAILS}
+    team=get_collection('team_members')
+    member=await team.find_one({'_id':email.lower()})
+    if email.lower() not in owners and (not member or member.get('status')!='active'):
+        raise HTTPException(403,'Account access is not active')
+    token_hash=hashlib.sha256(req.reset_token.encode()).hexdigest()
     try:
-        col = get_collection("site_settings")
-        await col.update_one(
-            {"_id": "admin_credentials"},
-            {
-                "$set": {
-                    "password_hash": new_hash,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "updated_by": email,
-                }
-            },
-            upsert=True,
-        )
-        logger.info(f"Admin password successfully updated for {email}")
-    except Exception as e:
-        logger.error(f"Failed to save new password hash: {e}")
-        raise HTTPException(status_code=500, detail="Failed to save new password.")
+        await get_collection('consumed_reset_tokens').insert_one({'_id':token_hash,'used_at':datetime.now(timezone.utc)})
+    except DuplicateKeyError:
+        raise HTTPException(409,'This password reset token has already been used')
+    new_hash=hash_password(req.new_password)
+    if email.lower() in owners:
+        await get_collection('site_settings').update_one({'_id':'admin_credentials'},{'$set':{'password_hash':new_hash,'updated_at':datetime.now(timezone.utc).isoformat(),'updated_by':email}},upsert=True)
+    await team.update_one({'_id':email.lower()},{'$set':{'password_hash':new_hash,'updated_at':datetime.now(timezone.utc).isoformat()},'$inc':{'token_version':1}})
 
     return {"status": "ok", "message": "Password updated successfully. You may now log in."}

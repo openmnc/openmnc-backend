@@ -4,7 +4,7 @@ Intent-based lead capture, automated categorization, and AI-contextual tracking.
 """
 
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Literal
 from pydantic import BaseModel, EmailStr, Field
 
 
@@ -46,7 +46,7 @@ class LeadCaptureRequest(BaseModel):
 
 
 class LeadUpdateStatus(BaseModel):
-    status: str = Field(..., example="Qualified")  # "New", "Contacted", "Qualified", "In Discussion", "Converted", "Rejected"
+    status: Literal["New","Contacted","Qualified","Demo Booked","In Discussion","Converted","Closed","Rejected"]  # "New", "Contacted", "Qualified", "In Discussion", "Converted", "Rejected"
     notes: Optional[str] = None
     assigned_to: Optional[str] = None
 

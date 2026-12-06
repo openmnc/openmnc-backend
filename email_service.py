@@ -162,7 +162,7 @@ async def _dispatch_via_brevo_api(
             )
         if res.status_code in (200, 201):
             logger.info(f"[BrevoAPI] Email dispatched to {to_email}")
-            return True, "brevo_rest_api"
+            return True, res.json().get("messageId", "")
         else:
             body = res.text[:400]
             logger.error(f"[BrevoAPI] HTTP {res.status_code}: {body}")
@@ -227,7 +227,7 @@ async def _send_email(
     if cfg.get("brevo_api_key"):
         ok, detail = await _dispatch_via_brevo_api(cfg, to_email, subject, html_content, text_content)
         if ok:
-            return {"status": "sent", "provider": "brevo_rest_api", "recipient": to_email, "detail": detail}
+            return {"status": "sent", "provider": "brevo_rest_api", "recipient": to_email, "detail": "Accepted by Brevo", "message_id": detail}
         logger.warning(f"[Email] Brevo REST API failed: {detail}")
 
     # 2. Resend API
@@ -247,22 +247,24 @@ async def _send_email(
         msg["From"] = f"{cfg['from_name']} <{cfg['from_email']}>"
         msg["To"] = to_email
         msg["Reply-To"] = cfg["from_email"]
-        msg["Message-ID"] = f"<{uuid.uuid4()}@openmnc.com>"
+        correlation_id=uuid.uuid4().hex
+        msg["Message-ID"] = f"<{correlation_id}@openmnc.com>"
+        msg["X-Mailin-custom"] = f"workspace_id:{correlation_id}"
         msg["Date"] = email.utils.formatdate(localtime=True)
         msg["X-Mailer"] = "OpenMNC Enterprise Gateway"
         msg["Auto-Submitted"] = "auto-generated"
         msg["X-Auto-Response-Suppress"] = "OOF, AutoReply"
-        msg["Precedence"] = "bulk"
+        msg["Precedence"] = "normal"
         msg.attach(MIMEText(text_content, "plain"))
         msg.attach(MIMEText(html_content, "html"))
 
         loop = asyncio.get_event_loop()
         ok, detail = await loop.run_in_executor(None, _smtp_send_blocking, cfg, to_email, msg)
         if ok:
-            return {"status": "sent", "provider": "brevo_smtp", "recipient": to_email, "detail": detail}
+            return {"status": "sent", "provider": "brevo_smtp", "recipient": to_email, "detail": detail, "message_id": msg["Message-ID"], "correlation_id": correlation_id}
         else:
             logger.error(f"[Email] All SMTP ports failed for {to_email}: {detail}")
-            return {"status": "smtp_failed", "provider": "brevo_smtp", "recipient": to_email, "detail": detail}
+            return {"status": "smtp_failed", "provider": "brevo_smtp", "recipient": to_email, "detail": detail, "message_id": msg["Message-ID"], "correlation_id": correlation_id}
 
     # 4. Dev console fallback (no credentials configured at all)
     logger.info(f"[Email] No email provider configured — mock dispatch to {to_email}")

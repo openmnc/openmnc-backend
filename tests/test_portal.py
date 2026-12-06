@@ -22,6 +22,8 @@ class PortalTests(unittest.TestCase):
         app.include_router(careers.router); app.include_router(blogs.router)
         app.dependency_overrides[require_editor] = lambda: {'email': 'hr@example.com', 'role': 'editor'}
         app.dependency_overrides[require_author] = lambda: {'email': 'author@example.com', 'role': 'author'}
+        app.dependency_overrides[get_current_user] = lambda: {'email':'owner@example.com','role':'admin','is_owner':True}
+        self.notify_patch=patch('notifications.enqueue_event',new=AsyncMock()); self.notify_patch.start()
         self.client = TestClient(app)
         self.col = AsyncMock()
         self.patch = patch.object(careers, 'get_collection', return_value=self.col)
@@ -29,7 +31,7 @@ class PortalTests(unittest.TestCase):
         self.id = str(ObjectId())
         self.now = datetime.now(timezone.utc)
         invalidate_cache()
-    def tearDown(self): self.patch.stop()
+    def tearDown(self): self.patch.stop(); self.notify_patch.stop()
     def test_email_alone_cannot_track(self):
         r=self.client.get('/api/careers/track/my-applications', params={'email':'a@example.com'})
         self.assertEqual(r.status_code,422)
@@ -66,7 +68,7 @@ class PortalTests(unittest.TestCase):
         r=self.client.put(f'/api/careers/admin/applications/{self.id}/status',json={'status':'Called','hr_internal_notes':'Reviewed'})
         self.assertEqual(r.status_code,200,r.text)
         log=self.col.find_one_and_update.call_args.args[1]['$push']['activity_log']
-        self.assertEqual(log['by'],'hr@example.com'); self.assertEqual(log['status'],'Called'); self.assertIn('at',log)
+        self.assertEqual(log['by'],'owner@example.com'); self.assertEqual(log['status'],'Called'); self.assertIn('at',log)
     def test_delete_invalidates_public_jobs_cache(self):
         set_cached('careers:None:None',[{'title':'Old job'}])
         self.col.delete_one.return_value.deleted_count=1

@@ -1,3 +1,4 @@
+from permissions import require_permission
 """
 Settings router — /api/settings
 """
@@ -24,7 +25,7 @@ async def get_all_settings(response: Response):
         return cached
 
     col = get_collection("site_settings")
-    cursor = col.find({})
+    cursor = col.find({"key": {"$exists": True}, "value": {"$exists": True}})
     result: dict = {}
     async for doc in cursor:
         result[doc["key"]] = doc["value"]
@@ -37,11 +38,15 @@ async def get_all_settings(response: Response):
 async def upsert_setting(
     key: str,
     payload: SiteSettingUpdate,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("site_sections","edit")),
 ):
     """Create or update a site setting by key (admin only)."""
     col = get_collection("site_settings")
     now = datetime.now(timezone.utc)
+
+    if not user.get("is_owner"):
+        sections=user.get("permissions",{}).get("site_sections",{}).get("allowed_section_ids",[])
+        if key not in sections: raise HTTPException(403,"This site section is outside your assigned scope")
 
     # Retrieve existing to keep section intact
     existing = await col.find_one({"key": key})

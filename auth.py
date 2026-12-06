@@ -107,6 +107,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
                 "role": member.get("role", token_role or "editor"),
                 "is_owner": False,
                 "name": member.get("name", ""),
+                "permissions": __import__("permissions").effective_permissions(member),
             }
 
         # Check authorized_staff list for backwards compatibility
@@ -115,7 +116,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         if staff_doc:
             allowed_list = [s.lower() for s in staff_doc.get("emails", [])]
             if email in allowed_list:
-                return {"email": email, "role": token_role or "editor", "is_owner": False}
+                return {"email": email, "role": token_role or "editor", "is_owner": False, "permissions": __import__("permissions").default_permissions(token_role or "editor")}
     except HTTPException:
         raise
     except Exception:

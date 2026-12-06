@@ -1,3 +1,4 @@
+from permissions import require_permission, allowed
 """
 Blogs router — /api/blogs
 Dynamic, AI-optimized blogging engine for OpenMNC LLP.
@@ -66,12 +67,22 @@ async def list_blogs(
 
 @router.get("/admin/all", response_model=List[BlogOut])
 async def list_all_blogs_admin(
-    user: dict = Depends(require_author),
+    user: dict = Depends(require_permission("blogs", "view")),
 ):
     """Return all blog posts including drafts for HR/Admin CMS."""
     col = get_collection("blogs")
-    cursor = col.find({}).sort("created_at", -1)
+    scope=user.get("permissions",{}).get("blogs",{}).get("allowed_categories",[])
+    query={} if user.get("is_owner") or "all" in scope else {"category":{"$in":scope}}
+    cursor = col.find(query).sort("created_at", -1)
     return [_serialize(doc) async for doc in cursor]
+
+
+@router.get('/discovery.txt', response_class=__import__('fastapi.responses',fromlist=['PlainTextResponse']).PlainTextResponse)
+async def discovery_feed():
+    lines=['# OpenMNC published stories']
+    async for doc in get_collection('blogs').find({'is_published':True}).sort('created_at',-1).limit(200):
+        lines.append(f"- [{doc['title']}](https://www.openmnc.com/blog/{doc['slug']}): {doc.get('excerpt','')}")
+    return '\n'.join(lines)
 
 
 @router.get("/{slug}", response_model=BlogOut)
@@ -105,10 +116,14 @@ async def get_blog_by_slug(slug: str, response: Response):
 @router.post("", response_model=BlogOut, status_code=status.HTTP_201_CREATED)
 async def create_blog(
     payload: BlogCreate,
-    user: dict = Depends(require_author),
+    user: dict = Depends(require_permission("blogs", "create")),
 ):
     """Create a new blog post (admin/HR only)."""
     col = get_collection("blogs")
+
+    scope=user.get("permissions",{}).get("blogs",{}).get("allowed_categories",[])
+    if not user.get("is_owner") and "all" not in scope and payload.category not in scope: raise HTTPException(403,"Category access denied")
+    if payload.is_published and not allowed(user,"blogs","publish"): raise HTTPException(403,"Publishing permission required")
 
     # Check for slug collision
     existing = await col.find_one({"slug": payload.slug})
@@ -135,11 +150,16 @@ async def create_blog(
 async def update_blog(
     slug: str,
     payload: BlogUpdate,
-    user: dict = Depends(require_author),
+    user: dict = Depends(require_permission("blogs", "edit")),
 ):
     """Update an existing blog post (admin/HR only)."""
     col = get_collection("blogs")
-    update_data = {k: v for k, v in payload.model_dump().items() if v is not None}
+    existing=await col.find_one({"slug":slug})
+    if not existing: raise HTTPException(404,"Article not found")
+    scope=user.get("permissions",{}).get("blogs",{}).get("allowed_categories",[])
+    if not user.get("is_owner") and "all" not in scope and (existing["category"] not in scope or (payload.category is not None and payload.category not in scope)): raise HTTPException(403,"Category access denied")
+    if (payload.is_published is True or existing.get("is_published")) and not allowed(user,"blogs","publish"): raise HTTPException(403,"Publishing permission required")
+    update_data = payload.model_dump(exclude_unset=True)
 
     if not update_data:
         raise HTTPException(
@@ -176,11 +196,14 @@ async def update_blog(
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_blog(
     slug: str,
-    user: dict = Depends(require_author),
+    user: dict = Depends(require_permission("blogs", "delete")),
 ):
     """Delete a blog post (admin/HR only)."""
     col = get_collection("blogs")
-    result = await col.delete_one({"slug": slug})
+    scope=user.get("permissions",{}).get("blogs",{}).get("allowed_categories",[])
+    query={"slug":slug}
+    if not user.get("is_owner") and "all" not in scope: query["category"]={"$in":scope}
+    result = await col.delete_one(query)
     if result.deleted_count == 0:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

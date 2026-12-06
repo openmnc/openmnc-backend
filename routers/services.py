@@ -1,3 +1,4 @@
+from permissions import require_permission
 """
 Services router — full CRUD for /api/services
 Dynamic, AI-Engine Optimized (AEO) and SEO Deep-Linking Architecture for OpenMNC LLP
@@ -423,7 +424,7 @@ async def list_services(response: Response, all: bool = False):
 
 
 @router.post("/seed-defaults", response_model=list[ServiceOut])
-async def seed_default_services(user: dict = Depends(require_author)):
+async def seed_default_services(user: dict = Depends(require_permission("services","edit"))):
     """
     Admin button to ensure all default OpenMNC services with AEO fields are seeded/updated.
     """
@@ -514,7 +515,7 @@ async def get_deep_service(category_or_slug: str, sub_slug: str):
 @router.post("", response_model=ServiceOut, status_code=status.HTTP_201_CREATED)
 async def create_service(
     payload: ServiceCreate,
-    user: dict = Depends(require_author),
+    user: dict = Depends(require_permission("services","edit")),
 ):
     """Create a new service (admin only)."""
     col = get_collection("services")
@@ -541,7 +542,7 @@ async def create_service(
 async def update_service(
     slug: str,
     payload: ServiceUpdate,
-    user: dict = Depends(require_author),
+    user: dict = Depends(require_permission("services","edit")),
 ):
     """Update an existing service by slug (admin only)."""
     col = get_collection("services")
@@ -563,7 +564,7 @@ async def update_service(
 
 
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_service(slug: str, user: dict = Depends(require_author)):
+async def delete_service(slug: str, user: dict = Depends(require_permission("services","edit"))):
     """Delete a service by slug (admin only)."""
     col = get_collection("services")
     result = await col.delete_one({"slug": slug})

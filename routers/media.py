@@ -1,3 +1,5 @@
+from permissions import allowed
+from auth import get_current_user
 """
 Media Router — /api/media
 Handles Cloudinary image uploads for CMS (Blog covers, service icons, author photos).
@@ -16,12 +18,14 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 async def upload_media(
     file: UploadFile = File(...),
     folder: str = Form("openmnc_cms"),
-    user: dict = Depends(require_author),
+    user: dict = Depends(get_current_user),
 ):
     """
     Uploads an image file to Cloudinary CDN (admin/HR only).
     Returns the secure HTTPS URL to be saved in blog/service documents.
     """
+    if not any(allowed(user,m,a) for m,a in [("blogs","create"),("blogs","edit"),("employees","edit"),("services","edit")]):
+        raise HTTPException(403,"Media upload access required")
     if file.content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -61,7 +65,7 @@ async def upload_media(
 
 
 @router.get("/status")
-async def connection_status(user: dict = Depends(require_author)):
+async def connection_status(user: dict = Depends(get_current_user)):
     from database import get_database
     import asyncio
     database_ok = False

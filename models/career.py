@@ -13,13 +13,35 @@ from pydantic import BaseModel, EmailStr, Field
 # Job Postings (Public & Admin HR)
 # ---------------------------------------------------------------------------
 
-class CareerBase(BaseModel):
+class CareerTerms(BaseModel):
+    slug: str = ''
+    listing_status: Literal['Open','Paused','Closed'] = 'Open'
+    salary_min: Optional[float] = Field(None, ge=0)
+    salary_max: Optional[float] = Field(None, ge=0)
+    currency: str = Field('INR',max_length=10)
+    payout_cycle: Literal['Monthly','Annual','Milestone'] = 'Monthly'
+    tech_stack: List[str] = Field(default_factory=list)
+    lor_eligible: bool = False
+    lor_terms: str = ''
+    ppo_eligible: bool = False
+    ppo_terms: str = ''
+    certificate: bool = False
+    mentorship: bool = False
+    bonus_eligible: bool = False
+    bonus_terms: str = ''
+    unpaid_benefits: List[str] = Field(default_factory=list)
+    application_instructions: str = ''
+    selection_process: List[str] = Field(default_factory=list)
+    terms: str = ''
+
+
+class CareerBase(CareerTerms):
     title: str = Field(..., min_length=3, max_length=150, example="Senior Full-Stack AI Engineer")
     department: str = Field(..., example="Engineering")  # "Engineering", "AI & Robotics", "Marketing & Growth", "Design", "EdTech & Operations"
     location: str = Field("Remote, India", example="Remote, India")
     type: str = Field("full-time", example="full-time")  # "full-time", "part-time", "contract", "internship", "remote"
     experience_level: str = Field("Mid-Senior", example="Mid-Senior")  # "Entry-Level", "Mid-Level", "Senior", "Internship"
-    salary_range: Optional[str] = Field("Competitive + Performance Bonuses", example="₹6,00,000 - ₹12,00,000 / year")
+    salary_range: Optional[str] = Field(None, example="₹6,00,000 - ₹12,00,000 / year")
     
     # Enhanced internship & schedule fields
     internship_duration: Optional[str] = Field(None, example="3 Months")  # "1 Month", "2 Months", "3 Months", "6 Months", "Flexible"
@@ -44,7 +66,7 @@ class CareerCreate(CareerBase):
     pass
 
 
-class CareerUpdate(BaseModel):
+class CareerUpdate(CareerTerms):
     title: Optional[str] = None
     department: Optional[str] = None
     location: Optional[str] = None
@@ -94,6 +116,12 @@ class JobApplicationCreate(BaseModel):
     resume_google_drive_url: Optional[str] = None
     portfolio_or_github_url: Optional[str] = None
     linkedin_url: Optional[str] = None
+    institution: str = Field('',max_length=200)
+    graduation_year: str = Field('',max_length=10)
+    city: str = Field('',max_length=100)
+    skills: str = Field('',max_length=1000)
+    availability: str = Field('',max_length=300)
+    expected_compensation: str = Field('',max_length=300)
     cover_note: Optional[str] = Field(None, max_length=2000)
     
     # Candidate Auth Info (Google OAuth sub / ID)
@@ -101,7 +129,7 @@ class JobApplicationCreate(BaseModel):
 
 
 class JobApplicationStatusUpdate(BaseModel):
-    status: Literal['Applied', 'Under Review', 'Shortlisted', 'Called', 'Interview Scheduled', 'Offer', 'Rejected']
+    status: Literal['Applied', 'Under Review', 'Shortlisted', 'Called', 'Interview Scheduled', 'Offer', 'Rejected', 'Joined']
     hr_internal_notes: Optional[str] = None
     interview_date: Optional[str] = None
 
@@ -119,6 +147,12 @@ class JobApplicationOut(BaseModel):
     resume_google_drive_url: Optional[str] = None
     portfolio_or_github_url: Optional[str] = None
     linkedin_url: Optional[str] = None
+    institution: str = ""
+    graduation_year: str = ""
+    city: str = ""
+    skills: str = ""
+    availability: str = ""
+    expected_compensation: str = ""
     cover_note: Optional[str] = None
     google_oauth_sub: Optional[str] = None
     status: str = "Applied"

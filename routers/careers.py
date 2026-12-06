@@ -1,3 +1,4 @@
+from permissions import require_permission, allowed
 """
 Careers & HR Application Portal Router — /api/careers
 Features:
@@ -64,7 +65,7 @@ async def list_jobs(
         return cached
 
     col = get_collection("careers")
-    query: dict = {"is_active": True, "$or": [{"application_deadline": None}, {"application_deadline": {"$gt": datetime.now(timezone.utc)}}]}
+    query: dict = {"is_active": True, "listing_status":{"$nin":["Paused","Closed"]}, "$or": [{"application_deadline": None}, {"application_deadline": {"$gt": datetime.now(timezone.utc)}}]}
     if department:
         query["department"] = {"$regex": f"^{re.escape(department)}$", "$options": "i"}
     if job_type:
@@ -77,7 +78,7 @@ async def list_jobs(
 
 
 @router.get("/all", response_model=List[CareerOut])
-async def list_all_jobs_admin(user: dict = Depends(require_editor)):
+async def list_all_jobs_admin(user: dict = Depends(require_permission("jobs", "view"))):
     """Return all jobs including inactive for HR management (admin only)."""
     col = get_collection("careers")
     cursor = col.find({}).sort("posted_at", -1)
@@ -88,10 +89,10 @@ async def list_all_jobs_admin(user: dict = Depends(require_editor)):
 async def get_job(job_id: str):
     """Return a single job posting by ID (public)."""
     col = get_collection("careers")
-    if not ObjectId.is_valid(job_id):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid job ID")
-
-    doc = await col.find_one({"_id": ObjectId(job_id), "is_active": True})
+    query={'_id':ObjectId(job_id)} if ObjectId.is_valid(job_id) else {'slug':job_id}
+    query['is_active']=True
+    query['listing_status']={'$nin':['Paused','Closed']}
+    doc = await col.find_one(query)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
     return _serialize(doc)
@@ -104,12 +105,15 @@ async def get_job(job_id: str):
 @router.post("", response_model=CareerOut, status_code=status.HTTP_201_CREATED)
 async def create_job(
     payload: CareerCreate,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("jobs", "create")),
 ):
     """Post a new job opening (admin/HR only)."""
     col = get_collection("careers")
     now = datetime.now(timezone.utc)
     data = payload.model_dump()
+    if payload.salary_min is not None and payload.salary_max is not None and payload.salary_max < payload.salary_min: raise HTTPException(422,'Maximum pay must be at least minimum pay')
+    data['slug']=payload.slug or re.sub(r'[^a-z0-9]+','-',payload.title.lower()).strip('-')
+    data['is_active']=payload.is_active and payload.listing_status=='Open'
     data["posted_at"] = now
     data["updated_at"] = now
 
@@ -124,17 +128,22 @@ async def create_job(
 async def update_job(
     job_id: str,
     payload: CareerUpdate,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("jobs", "edit")),
 ):
     """Update an existing job opening (admin/HR only)."""
     col = get_collection("careers")
     if not ObjectId.is_valid(job_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid job ID")
 
-    update_data = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None or k == "application_deadline"}
+    update_data = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None or k in {"application_deadline","salary_min","salary_max"}}
     if not update_data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No fields provided to update")
 
+    if 'listing_status' in update_data: update_data['is_active']=update_data['listing_status']=='Open' and update_data.get('is_active',True)
+    current=await col.find_one({'_id':ObjectId(job_id)})
+    if not current: raise HTTPException(404,'Opening not found')
+    merged={**current,**update_data}
+    if merged.get('salary_min') is not None and merged.get('salary_max') is not None and merged['salary_max']<merged['salary_min']: raise HTTPException(422,'Maximum pay must be at least minimum pay')
     update_data["updated_at"] = datetime.now(timezone.utc)
     doc = await col.find_one_and_update(
         {"_id": ObjectId(job_id)},
@@ -151,7 +160,7 @@ async def update_job(
 @router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_job(
     job_id: str,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("jobs", "delete")),
 ):
     """Delete a job opening (admin/HR only)."""
     col = get_collection("careers")
@@ -228,7 +237,7 @@ async def submit_job_application(payload: JobApplicationCreate):
     if not ObjectId.is_valid(payload.job_id):
         raise HTTPException(400, "Please select a published opening.")
     job = await get_collection("careers").find_one({"_id": ObjectId(payload.job_id), "is_active": True})
-    if not job:
+    if not job or job.get("listing_status","Open")!="Open":
         raise HTTPException(409, "This opening is no longer accepting applications.")
     deadline = job.get("application_deadline")
     if deadline and deadline.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
@@ -263,6 +272,8 @@ async def submit_job_application(payload: JobApplicationCreate):
     result = await app_col.insert_one(data)
     created = await app_col.find_one({"_id": result.inserted_id})
 
+    from notifications import enqueue_event
+    await enqueue_event('new_candidate', {'summary': f"{data['candidate_name']} applied for {data['job_title']} ({data['candidate_email']}).", 'url':'/admin/applications'})
     # Trigger non-blocking sync to Google Sheets
     try:
         await append_candidate_to_google_sheet(data)
@@ -295,7 +306,7 @@ async def track_candidate_applications(
 async def list_all_applications_admin(
     job_id: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None),
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("candidates", "view")),
 ):
     """HR view of all job applications with status filters (admin only)."""
     app_col = get_collection("job_applications")
@@ -313,13 +324,15 @@ async def list_all_applications_admin(
 async def update_application_status_admin(
     application_id: str,
     payload: JobApplicationStatusUpdate,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("candidates", "update_stage")),
 ):
     """HR updates candidate application status, notes, or interview dates (admin only)."""
     app_col = get_collection("job_applications")
     if not ObjectId.is_valid(application_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid application ID")
 
+    if payload.status=="Joined":
+        raise HTTPException(409,"Use employee onboarding to mark a candidate as joined")
     now = datetime.now(timezone.utc)
     update_data = {
         "status": payload.status,
@@ -340,13 +353,15 @@ async def update_application_status_admin(
     )
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    from notifications import enqueue_event
+    await enqueue_event('candidate_updated', {'summary':f"{doc['candidate_name']}: {payload.status}",'url':'/admin/applications'})
     return _serialize(doc)
 
 
 @router.delete("/admin/applications/{application_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_application_admin(
     application_id: str,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("candidates", "delete")),
 ):
     """Permanently delete a candidate job application (admin/HR only)."""
     app_col = get_collection("job_applications")
@@ -371,3 +386,16 @@ async def delete_application_admin(
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
     return None
+
+
+from pydantic import BaseModel, Field
+class ActivityInput(BaseModel):
+    action: str = Field(min_length=2,max_length=100)
+    note: str = Field(min_length=1,max_length=3000)
+
+@router.post('/admin/applications/{application_id}/activity',response_model=JobApplicationOut)
+async def log_activity(application_id:str,payload:ActivityInput,user=Depends(require_permission('candidates','log_activity'))):
+    if not ObjectId.is_valid(application_id): raise HTTPException(400,'Invalid application ID')
+    doc=await get_collection('job_applications').find_one_and_update({'_id':ObjectId(application_id)},{'$push':{'activity_log':{'action':payload.action,'note':payload.note,'by':user['email'],'at':datetime.now(timezone.utc)}},'$set':{'updated_at':datetime.now(timezone.utc)}},return_document=True)
+    if not doc: raise HTTPException(404,'Application not found')
+    return _serialize(doc)

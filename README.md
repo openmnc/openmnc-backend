@@ -130,16 +130,44 @@ curl http://localhost:8000/robots.txt
 5. Configure all environment variables in the Render Environment Dashboard.
 
 
-## Admin publishing and storage verification (2026-12-05)
+## Connected admin workspace (2026-12-06)
 
-The CMS writes job and blog records to MongoDB and uploads images/resumes to Cloudinary. Resume upload now fails explicitly when storage is unavailable; it does not silently save to ephemeral server disk. Public careers/blog pages no longer substitute hardcoded records for empty or failed API responses. Job mutations invalidate the server cache and public publishing requests bypass browser memory caching.
+The only active admin is `frontend/src/pages/admin/`, served at `/admin/*`. The top-level `admin/` folder is unused. All workflow APIs are in this backend.
 
-Job editors in both frontend and standalone admin support publication state, paid/unpaid, salary/stipend, work mode, schedule, leave policy, deadline, openings, responsibilities, requirements and benefits. Blogs support draft/public state, image preview, alt text and SEO description. The standalone admin entry point has been repaired to use only its own admin routes.
+Implemented workflows:
 
-Application tracking requires the email and private tracking code returned once on submission. Only a hash is stored. Candidates must retain this code; older applications and lost codes require HR assistance. Public tracking omits internal HR notes, resume links and activity history. HR status updates append an attributed timestamped history. Account revocation increments a token version, so earlier sessions remain invalid after reactivation.
+- Jobs/internships: public opening state, deadlines, work mode, schedule, compensation ranges, paid/unpaid terms, skill tags, responsibilities, requirements, benefits, LOR/PPO/certificate/mentorship/bonus eligibility, selection stages and clauses. Publishing updates invalidate caches. Public listings use only saved records.
+- Candidates: applications with resumes and segmentation details, private tracking codes, hiring stages, attributed HR activity history, offer-to-employee onboarding and safe application/resume deletion.
+- Employees: joining/DOB/contact/emergency/schedule/pay/leave records, photo storage, tenure, onboarding/active/exited states and internship-to-full-time history. Activation requires two ID documents and an offer letter. Employees use an invited account to access `/admin/profile`, update basic details, upload their own IDs and claim rewards.
+- Private storage: AES-256-GCM encryption for IDs, offer letters, bank/identity fields, company credentials and voucher codes. Documents are capped at 5 MB and stored encrypted in MongoDB; public profile/blog photos use Cloudinary. Only the owner can reveal/download confidential data, and every access is audited. Non-owner HR responses omit vault data, DOB and home address.
+- Rewards: cash/gift card/physical gift, award month, amount/item, reason, eligibility, claim instructions, encrypted voucher, employee claims and manager fulfillment/cancellation. Award notifications use the durable outbox.
+- Leads: searchable compact rows, context drawer, internal follow-up and assignment, outbound email history, provider receipt states and inbound conversation ingestion. Provider acceptance is never shown as confirmed delivery. Unknown send outcomes are preserved.
+- Access/alerts: API-enforced per-action permissions, blog-category/site-key scopes, owner-only vault and team administration, instant revocation with token versions, and configurable event recipients. HR defaults exclude leads. Recipients are checked again before dispatch. Failed notifications can be explicitly retried; uncertain sends require provider review.
+- Story studio: auto slug, answer-first excerpt, long-form structure tools, tables/callouts/code/inline images, cover/alt text, FAQ builder, preview, editorial readiness checks, side modules, reading time and a live published-story discovery feed. Editorial checks are guidance, not a search ranking guarantee.
+- UI: shared public-site palette, light/dark appearance, responsive row/drawer layouts, keyboard focus handling, login password visibility and readable form/autofill surfaces.
 
-Validation completed: 11 backend regression tests, 5 Playwright portal tests (including 390, 768 and 1440 pixel editor layouts), both production builds, real MongoDB job/application/tracking operations in an isolated database, and a real Cloudinary image/blog publishing round trip. All temporary live verification records and the uploaded test photo were removed. Production content was not changed.
+Account repair also prevents employee password resets from overwriting the owner's credentials, consumes reset tokens once, limits OTP attempts and requires a bootstrap secret for first-time owner setup.
 
-Run regression tests from backend: `python -m unittest discover -s tests -v`. Run portal UI tests from frontend: `npx playwright test tests/admin-portal.spec.js`. Build each app using `npm run build` in its own directory.
+### Production configuration
 
-Deployment is still required to apply these local changes to the public website. The reference proposal's new employee EMS/encrypted vault, rewards, granular per-field permissions and configurable event email routing are not implemented by this publishing repair. The admin currently retains its existing admin/editor/author role model. No email-delivery claim is made by the integration tests.
+Local `.env` contains newly generated `VAULT_MASTER_KEY` and `MAIL_WEBHOOK_SECRET` values. Never commit or display them. Copy them securely to the production backend environment and back up the vault key before storing real confidential records. The vault key must remain stable. Backend dependencies include `cryptography`.
+
+Required existing settings: `MONGODB_URI`, `JWT_SECRET`, Cloudinary credentials, SMTP/Brevo sender credentials and `FRONTEND_URL`. Use `BREVO_API_KEY` for the HTTPS transactional API where SMTP is restricted. Set the production frontend's `VITE_API_URL` to the deployed backend.
+
+Register authenticated provider callbacks after deploying the backend:
+
+- Delivery events: `POST /api/admin/workspace/mail/events`. Supports `delivered`, `hard_bounce`, `soft_bounce`, `blocked`, `spam`, `invalid_email`, `deferred`, `opened`, `click`, `request`, correlated by `message-id`/`messageId`, with an `X-Mailin-custom` workspace correlation fallback for SMTP. See the [Brevo transactional webhook specification](https://developers.brevo.com/docs/transactional-webhooks).
+- Incoming email: `POST /api/admin/workspace/mail/inbound`. Accepts Brevo `items[]` with `From.Address`, `Subject`, `RawTextBody`, `MessageId`, or a relay body `{from_email, subject, text, message_id}`. Match `InReplyTo` to the original conversation when available, otherwise match the sender to their newest inquiry; duplicate provider IDs are ignored. See the [Brevo inbound payload specification](https://developers.brevo.com/docs/inbound-parse-webhooks).
+- Authenticate callbacks with `X-Webhook-Secret: <MAIL_WEBHOOK_SECRET>` or `Authorization: Bearer <MAIL_WEBHOOK_SECRET>`. A forwarding relay can add this header if needed. Do not put secrets into public frontend code.
+
+Incoming mail requires routing/forwarding from the actual receiving mailbox or Brevo inbound setup. Deploying an endpoint does not automatically connect an existing mailbox. Delivery events require registration with the sending provider. Sender-domain verification, DKIM/SPF/DMARC and mailbox reputation must be configured in the provider/DNS account; no app can guarantee that recipients will never classify a message as spam.
+
+Run the FastAPI app with its lifespan enabled so the notification worker processes the durable queue. Inspect Team, roles & alerts for provider states and retry confirmed failures. Initial owner setup, if ever needed, additionally requires `ADMIN_SETUP_SECRET` and matching `X-Setup-Secret`; existing owners continue using normal login/recovery.
+
+### Verification
+
+From backend: `python -m unittest discover -s tests -v`. From frontend: `npx playwright test tests/admin-portal.spec.js tests/workspace.spec.js` and `npm run build`.
+
+Final verification: **39 backend regression tests**, **19 browser tests** across 390/768/1440 pixels and both appearances, the production frontend build, and the live isolated integration harness passed. Browser tests also measured login input contrast and submitted job/story/employee/lead forms.
+
+The live integration harness in `scratch/verify_complete_workspace.py` exercises a separate temporary MongoDB database and removes it afterward. Mail dispatch is stubbed so it never contacts real recipients. It verified application-to-onboarding, encrypted documents/vault, activation, gift claim/fulfillment, employee self-service, HR privacy, full-time conversion, lead conversation storage, authenticated delivery/inbound events and notification dispatch logging. Production records were not modified by these checks.

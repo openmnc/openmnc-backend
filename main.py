@@ -65,9 +65,13 @@ async def lifespan(app: FastAPI):
     # Startup
     await connect_db()
     ping_task = asyncio.create_task(keep_alive_ping_task())
+    from notifications import notification_worker
+    mail_task = asyncio.create_task(notification_worker())
     yield
     # Shutdown
     ping_task.cancel()
+    mail_task.cancel()
+    await asyncio.gather(ping_task, mail_task, return_exceptions=True)
     await close_db()
 
 
@@ -168,3 +172,11 @@ async def private_response_cache_control(request, call_next):
     if request.headers.get("authorization") or request.headers.get("x-tracking-code"):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+from routers.conversations import router as conversations_router
+app.include_router(conversations_router)
+
+from routers.employees import router as employees_router
+from routers.workspace import router as workspace_router
+app.include_router(employees_router)
+app.include_router(workspace_router)

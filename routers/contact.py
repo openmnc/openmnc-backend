@@ -1,3 +1,4 @@
+from permissions import require_permission, allowed
 """
 Contact & Smart Lead Generation Router — /api/contact
 Supports intent-based capture, automated categorization, and sales/HR tracking.
@@ -64,6 +65,7 @@ async def submit_contact(payload: LeadCaptureRequest):
     col = get_collection("contact_submissions")
     now = datetime.now(timezone.utc)
     data = payload.model_dump()
+    data["email"] = str(payload.email).strip().lower()
 
     # Automatic categorization if not manually specified
     if not data.get("intent_tag"):
@@ -80,6 +82,8 @@ async def submit_contact(payload: LeadCaptureRequest):
 
     result = await col.insert_one(data)
     created = await col.find_one({"_id": result.inserted_id})
+    from notifications import enqueue_event
+    await enqueue_event('new_lead', {'summary': f"{data['name']} · {data.get('company_name') or ''}\nService: {data.get('service_interest') or 'General inquiry'}\n{data.get('message') or ''}", 'url':'/admin/contacts'})
     return _serialize(created)
 
 
@@ -88,7 +92,7 @@ async def list_contacts(
     lead_type: Optional[str] = Query(None, description="Filter by 'b2b', 'student', or 'general'"),
     lead_status: Optional[str] = Query(None, description="Filter by status ('New', 'Contacted', etc.)"),
     intent_tag: Optional[str] = Query(None, description="Filter by intent tag"),
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("leads", "view")),
 ):
     """Return all contact submissions & categorized leads, newest first (admin only)."""
     col = get_collection("contact_submissions")
@@ -108,7 +112,7 @@ async def list_contacts(
 async def update_lead_status(
     lead_id: str,
     payload: LeadUpdateStatus,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("leads", "edit")),
 ):
     """Update lead status, internal notes, or team assignment (admin only)."""
     col = get_collection("contact_submissions")
@@ -138,7 +142,7 @@ async def update_lead_status(
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_lead(
     lead_id: str,
-    user: dict = Depends(require_editor),
+    user: dict = Depends(require_permission("leads", "delete")),
 ):
     """Permanently delete a lead/inquiry submission (admin only)."""
     col = get_collection("contact_submissions")
@@ -148,4 +152,5 @@ async def delete_lead(
     result = await col.delete_one({"_id": ObjectId(lead_id)})
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found")
+    await get_collection("lead_messages").delete_many({"lead_id":lead_id})
     return None

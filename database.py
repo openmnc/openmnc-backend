@@ -35,18 +35,27 @@ def get_collection(name: str):
 
 
 async def init_indexes() -> None:
-    """Ensure unique and sorting indexes exist for sub-millisecond query execution."""
-    try:
-        db = get_database()
-        await db.services.create_index("slug", unique=True, background=True)
-        await db.services.create_index("order", background=True)
-        await db.blogs.create_index("slug", unique=True, background=True)
-        await db.blogs.create_index([("is_published", 1), ("created_at", -1)], background=True)
-        await db.careers.create_index("is_active", background=True)
-        await db.site_settings.create_index("key", unique=True, background=True)
-        print("[DB] Critical lookup indexes verified (services.slug, blogs.slug, site_settings.key).")
-    except Exception as e:
-        print(f"[DB Index Note] Index creation non-blocking note: {e}")
+    """Build each independent index even if legacy content blocks another one."""
+    db=get_database()
+    definitions=[
+        ('services','slug',{'unique':True}),('services','order',{}),
+        ('blogs','slug',{'unique':True}),('blogs',[('is_published',1),('created_at',-1)],{}),
+        ('employees','email',{'unique':True}),
+        ('employee_documents',[('employee_id',1),('kind',1)],{'unique':True}),
+        ('employee_rewards',[('employee_id',1),('created_at',-1)],{}),
+        ('job_applications',[('candidate_email',1),('tracking_hash',1)],{}),
+        ('notification_events',[('status',1),('created_at',1)],{}),
+        ('mail_log',[('event_id',1),('recipient',1)],{'unique':True,'sparse':True}),
+        ('lead_messages',[('lead_id',1),('created_at',1)],{}),
+        ('lead_messages','inbound_message_id',{'unique':True,'partialFilterExpression':{'inbound_message_id':{'$type':'string'}}}),
+        ('careers','is_active',{}),
+        ('site_settings','key',{'unique':True,'partialFilterExpression':{'key':{'$type':'string'}},'name':'public_setting_key_unique'}),
+    ]
+    for collection,keys,options in definitions:
+        try:
+            await db[collection].create_index(keys,**options)
+        except Exception as error:
+            print(f'[DB Index] {collection}: {type(error).__name__}; inspect legacy index or duplicate records.')
 
 
 async def connect_db() -> None:
