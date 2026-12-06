@@ -9,7 +9,6 @@ Features:
 5. Full admin HR applicant management
 """
 
-import asyncio
 from datetime import datetime, timezone
 from typing import Optional, List
 
@@ -20,7 +19,7 @@ import secrets
 import hashlib
 import logging
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, File, Header, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, UploadFile, File, Header, status
 from pydantic import EmailStr
 
 from auth import get_current_admin, require_editor
@@ -58,7 +57,7 @@ async def list_jobs(
     job_type: Optional[str] = Query(None),
 ):
     """Return all active job openings (public), cached in RAM."""
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     cache_key = f"careers:{department}:{job_type}"
     cached = get_cached(cache_key)
     if cached is not None:
@@ -86,7 +85,7 @@ async def list_all_jobs_admin(user: dict = Depends(require_permission("jobs", "v
 
 
 @router.get("/{job_id}", response_model=CareerOut)
-async def get_job(job_id: str):
+async def get_job(job_id: str, response: Response):
     """Return a single job posting by ID (public)."""
     col = get_collection("careers")
     query={'_id':ObjectId(job_id)} if ObjectId.is_valid(job_id) else {'slug':job_id}
@@ -95,6 +94,7 @@ async def get_job(job_id: str):
     doc = await col.find_one(query)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     return _serialize(doc)
 
 
@@ -105,6 +105,7 @@ async def get_job(job_id: str):
 @router.post("", response_model=CareerOut, status_code=status.HTTP_201_CREATED)
 async def create_job(
     payload: CareerCreate,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_permission("jobs", "create")),
 ):
     """Post a new job opening (admin/HR only)."""
@@ -120,7 +121,7 @@ async def create_job(
     result = await col.insert_one(data)
     created = await col.find_one({"_id": result.inserted_id})
     invalidate_cache("careers")
-    asyncio.create_task(trigger_deploy_hook(f"Job Opening Created: {payload.title}"))
+    background_tasks.add_task(trigger_deploy_hook, f"Job Opening Created: {payload.title}")
     return _serialize(created)
 
 
@@ -128,6 +129,7 @@ async def create_job(
 async def update_job(
     job_id: str,
     payload: CareerUpdate,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_permission("jobs", "edit")),
 ):
     """Update an existing job opening (admin/HR only)."""
@@ -153,13 +155,14 @@ async def update_job(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
     invalidate_cache("careers")
-    asyncio.create_task(trigger_deploy_hook(f"Job Opening Updated: {job_id}"))
+    background_tasks.add_task(trigger_deploy_hook, f"Job Opening Updated: {job_id}")
     return _serialize(doc)
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_job(
     job_id: str,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_permission("jobs", "delete")),
 ):
     """Delete a job opening (admin/HR only)."""
@@ -171,7 +174,7 @@ async def delete_job(
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job opening not found")
     invalidate_cache("careers")
-    asyncio.create_task(trigger_deploy_hook(f"Job Opening Deleted: {job_id}"))
+    background_tasks.add_task(trigger_deploy_hook, f"Job Opening Deleted: {job_id}")
     return None
 
 

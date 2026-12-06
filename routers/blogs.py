@@ -4,13 +4,12 @@ Blogs router — /api/blogs
 Dynamic, AI-optimized blogging engine for OpenMNC LLP.
 """
 
-import asyncio
 import re
 from datetime import datetime, timezone
 from typing import Optional, List
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 
 from auth import get_current_admin, require_author
 from database import get_collection
@@ -39,7 +38,7 @@ async def list_blogs(
     """
     Return all published blog posts (public), cached in RAM.
     """
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     cache_key = f"blogs:list:{category}:{search}:{limit}:{skip}"
     
     cached = get_cached(cache_key)
@@ -81,7 +80,7 @@ async def list_all_blogs_admin(
 async def discovery_feed():
     lines=['# OpenMNC published stories']
     async for doc in get_collection('blogs').find({'is_published':True}).sort('created_at',-1).limit(200):
-        lines.append(f"- [{doc['title']}](https://www.openmnc.com/blog/{doc['slug']}): {doc.get('excerpt','')}")
+        lines.append(f"- [{doc['title']}](https://openmnc.com/blog/{doc['slug']}): {doc.get('excerpt','')}")
     return '\n'.join(lines)
 
 
@@ -90,7 +89,7 @@ async def get_blog_by_slug(slug: str, response: Response):
     """
     Retrieve single blog post by slug (cached in RAM).
     """
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     cache_key = f"blog:{slug}"
     
     cached = get_cached(cache_key)
@@ -116,6 +115,7 @@ async def get_blog_by_slug(slug: str, response: Response):
 @router.post("", response_model=BlogOut, status_code=status.HTTP_201_CREATED)
 async def create_blog(
     payload: BlogCreate,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_permission("blogs", "create")),
 ):
     """Create a new blog post (admin/HR only)."""
@@ -142,7 +142,7 @@ async def create_blog(
     result = await col.insert_one(data)
     created = await col.find_one({"_id": result.inserted_id})
     invalidate_cache("blog")
-    asyncio.create_task(trigger_deploy_hook(f"Blog Published: {payload.slug}"))
+    background_tasks.add_task(trigger_deploy_hook, f"Blog {'Published' if payload.is_published else 'Created'}: {payload.slug}")
     return _serialize(created)
 
 
@@ -150,6 +150,7 @@ async def create_blog(
 async def update_blog(
     slug: str,
     payload: BlogUpdate,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_permission("blogs", "edit")),
 ):
     """Update an existing blog post (admin/HR only)."""
@@ -189,13 +190,14 @@ async def update_blog(
             detail=f"Blog post with slug '{slug}' not found",
         )
     invalidate_cache("blog")
-    asyncio.create_task(trigger_deploy_hook(f"Blog Updated: {slug}"))
+    background_tasks.add_task(trigger_deploy_hook, f"Blog Updated: {slug}")
     return _serialize(doc)
 
 
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_blog(
     slug: str,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_permission("blogs", "delete")),
 ):
     """Delete a blog post (admin/HR only)."""
@@ -210,5 +212,5 @@ async def delete_blog(
             detail=f"Blog post with slug '{slug}' not found",
         )
     invalidate_cache("blog")
-    asyncio.create_task(trigger_deploy_hook(f"Blog Deleted: {slug}"))
+    background_tasks.add_task(trigger_deploy_hook, f"Blog Deleted: {slug}")
     return None
