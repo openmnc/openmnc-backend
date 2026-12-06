@@ -145,6 +145,7 @@ async def _dispatch_via_brevo_api(
     payload = {
         "sender": {"name": cfg["from_name"], "email": cfg["from_email"]},
         "to": [{"email": to_email}],
+        "replyTo": {"email": cfg["from_email"], "name": cfg["from_name"]},
         "subject": subject,
         "htmlContent": html_content,
         "textContent": text_content,
@@ -161,8 +162,9 @@ async def _dispatch_via_brevo_api(
                 json=payload,
             )
         if res.status_code in (200, 201):
-            logger.info(f"[BrevoAPI] Email dispatched to {to_email}")
-            return True, res.json().get("messageId", "")
+            message_id = res.json().get("messageId", "")
+            logger.info("[BrevoAPI] accepted recipient=%s messageId=%s", to_email, message_id)
+            return True, message_id
         else:
             body = res.text[:400]
             logger.error(f"[BrevoAPI] HTTP {res.status_code}: {body}")
@@ -222,6 +224,7 @@ async def _send_email(
     Returns {"status": "sent"|"smtp_failed"|"mock_delivered", "detail": "...", "provider": "..."}
     """
     cfg = get_email_config()
+    provider_errors = []
 
     # 1. Brevo REST API (best for cloud/serverless)
     if cfg.get("brevo_api_key"):
@@ -229,6 +232,7 @@ async def _send_email(
         if ok:
             return {"status": "sent", "provider": "brevo_rest_api", "recipient": to_email, "detail": "Accepted by Brevo", "message_id": detail}
         logger.warning(f"[Email] Brevo REST API failed: {detail}")
+        provider_errors.append(detail)
 
     # 2. Resend API
     if cfg.get("resend_key"):
@@ -236,6 +240,7 @@ async def _send_email(
         if ok:
             return {"status": "sent", "provider": "resend_api", "recipient": to_email, "detail": detail}
         logger.warning(f"[Email] Resend API failed: {detail}")
+        provider_errors.append(detail)
 
     # 3. SMTP (run in thread pool so it never blocks the asyncio event loop)
     if cfg["is_configured"]:
@@ -265,6 +270,9 @@ async def _send_email(
         else:
             logger.error(f"[Email] All SMTP ports failed for {to_email}: {detail}")
             return {"status": "smtp_failed", "provider": "brevo_smtp", "recipient": to_email, "detail": detail, "message_id": msg["Message-ID"], "correlation_id": correlation_id}
+
+    if provider_errors:
+        return {"status": "failed", "provider": "email_api", "recipient": to_email, "detail": " | ".join(provider_errors)}
 
     # 4. Dev console fallback (no credentials configured at all)
     logger.info(f"[Email] No email provider configured — mock dispatch to {to_email}")

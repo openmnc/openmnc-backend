@@ -11,12 +11,17 @@ MODULES = {
 }
 def default_permissions(role):
     p={m:{a:False for a in actions} for m,actions in MODULES.items()}
-    if role in ('editor','hr_operations'):
+    if role=='admin':
+        for m in MODULES:
+            for action in MODULES[m]: p[m][action]=True
+    elif role in ('editor','hr_operations'):
         for m in ['jobs','candidates','blogs']:
             for a in p[m]: p[m][a]=a!='delete'
         p['employees']['view_basic']=True; p['employees']['edit']=True
     elif role=='author':
         p['blogs'].update(view=True,create=True,edit=True)
+    elif role in ('sales','counselor'):
+        p['leads'].update(view=True,edit=True,reply=True)
     p['blogs']['allowed_categories']=['all']
     p['site_sections']['allowed_section_ids']=[]
     return p

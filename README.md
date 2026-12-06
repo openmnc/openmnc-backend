@@ -154,6 +154,10 @@ Local `.env` contains newly generated `VAULT_MASTER_KEY` and `MAIL_WEBHOOK_SECRE
 
 Required existing settings: `MONGODB_URI`, `JWT_SECRET`, Cloudinary credentials, SMTP/Brevo sender credentials and `FRONTEND_URL`. Use `BREVO_API_KEY` for the HTTPS transactional API where SMTP is restricted. Set the production frontend's `VITE_API_URL` to the deployed backend.
 
+### Transactional alerts
+
+Set `BREVO_API_KEY`, `SMTP_FROM_EMAIL` (a verified OpenMNC sender), `SMTP_FROM_NAME`, `FRONTEND_URL=https://openmnc.com`, and `ADMIN_EMAIL` in the production backend environment. The sender address is also the Reply-To address for inquiry and application confirmations. Invite HR Operations, Sales and Counseling team members from the active admin panel, or add specific alert addresses under **Team, roles & alerts → Permissions & notification routing**. Applications route to HR, business leads to Sales, and career guidance leads to Counseling; the owner is copied by default. Each alert includes a record link. Brevo acceptance IDs and failures appear in backend logs and the admin notification activity list. Register the authenticated delivery webhook to distinguish accepted messages from delivered, bounced or spam events.
+
 Register authenticated provider callbacks after deploying the backend:
 
 - Delivery events: `POST /api/admin/workspace/mail/events`. Supports `delivered`, `hard_bounce`, `soft_bounce`, `blocked`, `spam`, `invalid_email`, `deferred`, `opened`, `click`, `request`, correlated by `message-id`/`messageId`, with an `X-Mailin-custom` workspace correlation fallback for SMTP. See the [Brevo transactional webhook specification](https://developers.brevo.com/docs/transactional-webhooks).

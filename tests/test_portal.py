@@ -60,6 +60,10 @@ class PortalTests(unittest.TestCase):
         saved=self.col.insert_one.call_args.args[0]
         self.assertEqual(saved['job_title'],'Saved title'); self.assertEqual(saved['candidate_email'],'a@example.com')
         self.assertNotEqual(saved['tracking_hash'],r.json()['tracking_code'])
+        from notifications import enqueue_event
+        events=[call.args for call in enqueue_event.await_args_list]
+        self.assertTrue(any(event=='candidate_acknowledgement' and context['email']=='a@example.com' and 'Saved title' in context['summary'] for event,context in events))
+        self.assertTrue(any(event=='new_candidate' and r.json()['id'] in context['url'] for event,context in events))
     def test_status_is_validated(self):
         r=self.client.put(f'/api/careers/admin/applications/{self.id}/status',json={'status':'fake-stage'})
         self.assertEqual(r.status_code,422)

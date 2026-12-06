@@ -101,7 +101,7 @@ class GoogleLoginRequest(BaseModel):
 
 class TeamInviteRequest(BaseModel):
     email: EmailStr
-    role: str = Field("editor", pattern="^(admin|editor|author|hr_operations|employee)$")
+    role: str = Field("editor", pattern="^(admin|editor|author|hr_operations|sales|counselor|employee)$")
     name: Optional[str] = None
 
 

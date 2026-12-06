@@ -30,6 +30,7 @@ class CareerTerms(BaseModel):
     bonus_eligible: bool = False
     bonus_terms: str = ''
     unpaid_benefits: List[str] = Field(default_factory=list)
+    stipend_benefits: Optional[str | List[str]] = None
     application_instructions: str = ''
     selection_process: List[str] = Field(default_factory=list)
     terms: str = ''

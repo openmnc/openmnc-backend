@@ -88,7 +88,8 @@ async def list_all_jobs_admin(user: dict = Depends(require_permission("jobs", "v
 async def get_job(job_id: str, response: Response):
     """Return a single job posting by ID (public)."""
     col = get_collection("careers")
-    query={'_id':ObjectId(job_id)} if ObjectId.is_valid(job_id) else {'slug':job_id}
+    canonical_id = job_id.rsplit('--', 1)[-1]
+    query={'_id':ObjectId(canonical_id)} if ObjectId.is_valid(canonical_id) else {'slug':job_id}
     query['is_active']=True
     query['listing_status']={'$nin':['Paused','Closed']}
     doc = await col.find_one(query)
@@ -276,7 +277,12 @@ async def submit_job_application(payload: JobApplicationCreate):
     created = await app_col.find_one({"_id": result.inserted_id})
 
     from notifications import enqueue_event
-    await enqueue_event('new_candidate', {'summary': f"{data['candidate_name']} applied for {data['job_title']} ({data['candidate_email']}).", 'url':'/admin/applications'})
+    await enqueue_event('new_candidate', {'summary': f"{data['candidate_name']} applied for {data['job_title']} ({data['candidate_email']}).", 'url':f'/admin/applications?candidate={result.inserted_id}'})
+    await enqueue_event('candidate_acknowledgement', {
+        'email': data['candidate_email'],
+        'summary': f"Thank you, {data['candidate_name']}. We received your application.\n\nRole: {data['job_title']}\nStatus: Applied\nKeep your tracking code from the application page to check progress.",
+        'url': '/careers/track',
+    })
     # Trigger non-blocking sync to Google Sheets
     try:
         await append_candidate_to_google_sheet(data)

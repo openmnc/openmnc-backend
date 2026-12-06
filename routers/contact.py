@@ -83,7 +83,16 @@ async def submit_contact(payload: LeadCaptureRequest):
     result = await col.insert_one(data)
     created = await col.find_one({"_id": result.inserted_id})
     from notifications import enqueue_event
-    await enqueue_event('new_lead', {'summary': f"{data['name']} · {data.get('company_name') or ''}\nService: {data.get('service_interest') or 'General inquiry'}\n{data.get('message') or ''}", 'url':'/admin/contacts'})
+    topic = data.get('service_interest') or data.get('category_label') or 'General inquiry'
+    summary = f"{data['name']} ({data['email']})\nTopic: {topic}\nPhone: {data.get('phone') or 'Not provided'}\nMessage: {data.get('message') or ''}"
+    guidance = data.get('lead_type') == 'student' or str(data.get('intent_tag', '')).startswith(('STUDENT_', 'INDUSTRIAL_TRAINING'))
+    await enqueue_event('new_career_guidance_lead' if guidance else 'new_lead', {'summary': summary, 'url': f'/admin/contacts?lead={result.inserted_id}'})
+    # Acknowledgement is queued after persistence so a provider outage cannot lose the inquiry.
+    await enqueue_event('lead_acknowledgement', {
+        'email': data['email'], 'name': data['name'],
+        'summary': f"Thank you, {data['name']}. We received your inquiry and will reply soon.\n\nTopic: {topic}\nMessage: {data.get('message') or ''}",
+        'url': '/contact',
+    })
     return _serialize(created)
 
 
