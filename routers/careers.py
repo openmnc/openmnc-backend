@@ -183,7 +183,7 @@ async def delete_job(
 # Candidate Applications (Zero-Storage, Google Sheets Sync, Status Tracking)
 # ---------------------------------------------------------------------------
 
-ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx"}
+ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_RESUME_SIZE = 10 * 1024 * 1024  # 10 MB limit
 
 
@@ -199,7 +199,7 @@ async def upload_candidate_resume(file: UploadFile = File(...)):
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file type '{ext}'. Please upload a PDF or Word document (.pdf, .doc, .docx)."
+            detail=f"Unsupported file type '{ext}'. Please upload a PDF, image, or Word document."
         )
 
     content = await file.read(MAX_RESUME_SIZE + 1)
@@ -219,7 +219,8 @@ async def upload_candidate_resume(file: UploadFile = File(...)):
     try:
         result = await upload_document_to_cloudinary(content, safe_filename)
         await get_collection("media_assets").insert_one({
-            "url": result["url"], "public_id": result["public_id"],
+            "url": result["url"], "public_id": result["public_id"], "asset_id": result.get("asset_id"),
+            "filename": safe_filename,
             "resource_type": result.get("resource_type", "raw"),
             "purpose": "resume", "created_at": datetime.now(timezone.utc),
         })
@@ -327,6 +328,77 @@ async def list_all_applications_admin(
 
     cursor = app_col.find(query).sort("applied_at", -1)
     return [_serialize(doc) async for doc in cursor]
+
+
+@router.get("/admin/applications/{application_id}/resume")
+async def view_application_resume(
+    application_id: str,
+    download: bool = Query(False),
+    user: dict = Depends(require_permission("candidates", "view")),
+):
+    """Serve a stored resume to authorized HR without exposing a raw delivery URL."""
+    if not ObjectId.is_valid(application_id):
+        raise HTTPException(400, "Invalid application ID")
+    application = await get_collection("job_applications").find_one({"_id": ObjectId(application_id)})
+    if not application:
+        raise HTTPException(404, "Application not found")
+    resume_url = application.get("resume_file_url")
+    if not resume_url:
+        raise HTTPException(404, "No uploaded resume is attached to this application")
+    asset = await get_collection("media_assets").find_one({"url": resume_url, "purpose": "resume"})
+    if not asset:
+        raise HTTPException(404, "Resume storage record not found")
+    if not is_cloudinary_configured():
+        raise HTTPException(503, "Resume storage is unavailable")
+
+    import cloudinary
+    import cloudinary.api
+    import cloudinary.utils
+    import httpx
+    from cloudinary_service import CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
+
+    asset_id = asset.get("asset_id")
+    if not asset_id:
+        # Older uploads stored a public ID but not the immutable asset ID.
+        cloudinary.config(cloud_name=CLOUDINARY_CLOUD_NAME, api_key=CLOUDINARY_API_KEY,
+                          api_secret=CLOUDINARY_API_SECRET, secure=True)
+        try:
+            details = await __import__("asyncio").to_thread(
+                cloudinary.api.resource, asset["public_id"], resource_type=asset.get("resource_type", "raw"))
+            asset_id = details["asset_id"]
+            await get_collection("media_assets").update_one({"_id": asset["_id"]}, {"$set": {"asset_id": asset_id}})
+        except Exception:
+            logging.getLogger(__name__).exception("Could not resolve legacy resume asset ID")
+            raise HTTPException(503, "Resume lookup failed. Please check Cloudinary access settings")
+
+    params = {"asset_id": asset_id, "timestamp": int(datetime.now(timezone.utc).timestamp())}
+    params["signature"] = cloudinary.utils.api_sign_request(params, CLOUDINARY_API_SECRET)
+    params["api_key"] = CLOUDINARY_API_KEY
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.get(f"https://api.cloudinary.com/v1_1/{CLOUDINARY_CLOUD_NAME}/asset/download", params=params)
+    except httpx.RequestError:
+        logging.getLogger(__name__).exception("Resume retrieval failed")
+        raise HTTPException(503, "Resume storage is temporarily unavailable")
+    if response.status_code != 200:
+        logging.getLogger(__name__).error("Cloudinary resume download failed: HTTP %s %s", response.status_code, response.text[:300])
+        raise HTTPException(503, "Cloudinary blocked this resume. Enable PDF and ZIP delivery in Cloudinary Security settings, then retry")
+    if len(response.content) > MAX_RESUME_SIZE:
+        raise HTTPException(502, "Stored resume exceeds the allowed size")
+    filename = asset.get("filename") or os.path.basename(asset.get("public_id", "resume"))
+    ext = os.path.splitext(filename)[1].lower()
+    media_type = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}.get(ext)
+    if not media_type:
+        raise HTTPException(415, "Unsupported resume format")
+    if ext == ".pdf" and not response.content.startswith(b"%PDF-"):
+        raise HTTPException(502, "Stored resume is not a valid PDF")
+    disposition = "attachment" if download or ext not in {".pdf", ".png", ".jpg", ".jpeg", ".webp"} else "inline"
+    filename = re.sub(r"[^a-zA-Z0-9_.-]", "_", filename)
+    return Response(response.content, media_type=media_type, headers={
+        "Content-Disposition": f'{disposition}; filename="{filename}"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    })
 
 
 @router.put("/admin/applications/{application_id}/status", response_model=JobApplicationOut)

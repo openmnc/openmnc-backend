@@ -158,6 +158,10 @@ Required existing settings: `MONGODB_URI`, `JWT_SECRET`, Cloudinary credentials,
 
 Set `BREVO_API_KEY`, `SMTP_FROM_EMAIL` (a verified OpenMNC sender), `SMTP_FROM_NAME`, `FRONTEND_URL=https://openmnc.com`, and `ADMIN_EMAIL` in the production backend environment. The sender address is also the Reply-To address for inquiry and application confirmations. Invite HR Operations, Sales and Counseling team members from the active admin panel, or add specific alert addresses under **Team, roles & alerts → Permissions & notification routing**. Applications route to HR, business leads to Sales, and career guidance leads to Counseling; the owner is copied by default. Each alert includes a record link. Brevo acceptance IDs and failures appear in backend logs and the admin notification activity list. Register the authenticated delivery webhook to distinguish accepted messages from delivered, bounced or spam events.
 
+### Resume preview and Cloudinary PDF access
+
+Candidate PDF and image resumes preview in the admin panel through the authenticated `/api/careers/admin/applications/{id}/resume` endpoint; download is a separate action. Legacy resume assets are resolved from their stored Cloudinary public ID. If Cloudinary returns `401 deny or ACL failure` for PDF files, enable **Allow delivery of PDF and ZIP files** in the relevant Cloudinary product environment's Security settings. Cloudinary disables this delivery by default on free accounts; a previously denied URL may remain cached briefly. The backend must have `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` configured. Do not put these credentials in frontend environment variables.
+
 Register authenticated provider callbacks after deploying the backend:
 
 - Delivery events: `POST /api/admin/workspace/mail/events`. Supports `delivered`, `hard_bounce`, `soft_bounce`, `blocked`, `spam`, `invalid_email`, `deferred`, `opened`, `click`, `request`, correlated by `message-id`/`messageId`, with an `X-Mailin-custom` workspace correlation fallback for SMTP. See the [Brevo transactional webhook specification](https://developers.brevo.com/docs/transactional-webhooks).

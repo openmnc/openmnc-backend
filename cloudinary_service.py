@@ -57,6 +57,7 @@ async def upload_image_to_cloudinary(
 
         return {
             "url": response.get("secure_url"),
+            "asset_id": response.get("asset_id"),
             "public_id": response.get("public_id"),
             "format": response.get("format"),
             "width": response.get("width"),
@@ -101,6 +102,7 @@ async def upload_document_to_cloudinary(
 
         return {
             "url": response.get("secure_url"),
+            "asset_id": response.get("asset_id"),
             "public_id": response.get("public_id"),
             "format": response.get("format"),
             "bytes": response.get("bytes"),

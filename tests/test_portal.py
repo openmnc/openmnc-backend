@@ -35,6 +35,22 @@ class PortalTests(unittest.TestCase):
     def test_email_alone_cannot_track(self):
         r=self.client.get('/api/careers/track/my-applications', params={'email':'a@example.com'})
         self.assertEqual(r.status_code,422)
+    def test_resume_preview_uses_authorized_asset_download_and_inline_pdf(self):
+        from unittest.mock import MagicMock
+        self.col.find_one.side_effect=[{'_id':ObjectId(self.id),'resume_file_url':'https://res.cloudinary.com/example/raw/upload/resume.pdf'}, {'_id':ObjectId(),'asset_id':'asset-123','filename':'resume.pdf','purpose':'resume'}]
+        class CloudinaryClient:
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            async def get(self,url,params):
+                assert url.startswith('https://api.cloudinary.com/')
+                assert params['asset_id']=='asset-123'
+                return MagicMock(status_code=200,content=b'%PDF-1.4\n%%EOF')
+        with patch.object(careers,'is_cloudinary_configured',return_value=True), patch('cloudinary.utils.api_sign_request',return_value='signed'), patch('httpx.AsyncClient',return_value=CloudinaryClient()):
+            r=self.client.get(f'/api/careers/admin/applications/{self.id}/resume')
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(r.headers['content-type'],'application/pdf')
+        self.assertTrue(r.headers['content-disposition'].startswith('inline;'))
+        self.assertEqual(r.headers['cache-control'],'private, no-store')
     def test_tracker_omits_private_fields_and_requires_hash(self):
         doc={'_id':ObjectId(self.id),'job_title':'Engineer','status':'Applied','applied_at':self.now,'hr_internal_notes':'private','resume_file_url':'secret','tracking_hash':'secret'}
         self.col.find = lambda query: (self.assertEqual(set(query), {'candidate_email','tracking_hash'}) or Cursor([doc]))
