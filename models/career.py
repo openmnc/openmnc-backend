@@ -128,6 +128,10 @@ class JobApplicationCreate(BaseModel):
     # Candidate Auth Info (Google OAuth sub / ID)
     google_oauth_sub: Optional[str] = None
 
+    # Optional bot-protection fields sent by the website form (never stored).
+    omc_hp: Optional[str] = Field(None, max_length=500)
+    form_elapsed_ms: Optional[float] = None
+
 
 class JobApplicationStatusUpdate(BaseModel):
     status: Literal['Applied', 'Under Review', 'Shortlisted', 'Called', 'Interview Scheduled', 'Offer', 'Rejected', 'Joined']

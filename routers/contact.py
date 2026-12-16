@@ -8,11 +8,12 @@ from datetime import datetime, timezone
 from typing import Optional, List
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from auth import get_current_admin, require_editor
 from database import get_collection
 from models.contact import ContactSubmission, LeadCaptureRequest, LeadOut, LeadUpdateStatus
+import spam_guard
 
 router = APIRouter(prefix="/api/contact", tags=["contact"])
 
@@ -56,7 +57,7 @@ def _auto_categorize_lead(data: dict) -> tuple[str, str]:
 
 
 @router.post("", response_model=LeadOut, status_code=status.HTTP_201_CREATED)
-async def submit_contact(payload: LeadCaptureRequest):
+async def submit_contact(payload: LeadCaptureRequest, request: Request = None):
     """
     Save a contact or intent-based lead submission (public).
     Automatically tags and categorizes the lead so the sales/admissions team knows
@@ -66,6 +67,18 @@ async def submit_contact(payload: LeadCaptureRequest):
     now = datetime.now(timezone.utc)
     data = payload.model_dump()
     data["email"] = str(payload.email).strip().lower()
+
+    # Bot and spam protection (see spam_guard.py). Older pages without guard fields still work.
+    spam_guard.enforce_rate_limit("contact", request, data["email"])
+    if spam_guard.is_honeypot_tripped(data):
+        # Look like a normal success so bots learn nothing; nothing is saved or emailed.
+        return {
+            "id": "0" * 24, "lead_type": data.get("lead_type") or "b2b",
+            "intent_tag": "GENERAL_INQUIRY", "category_label": "General Tech & Business Inquiry",
+            "name": data.get("name") or "", "email": data["email"], "status": "New", "submitted_at": now,
+        }
+    spam_guard.enforce_fill_time(data)
+    spam_guard.strip_guard_fields(data)
 
     # Automatic categorization if not manually specified
     if not data.get("intent_tag"):

@@ -19,7 +19,7 @@ import secrets
 import hashlib
 import logging
 from bson import ObjectId
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, UploadFile, File, Header, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile, File, Header, status
 from pydantic import EmailStr, BaseModel, Field
 from jose import jwt, JWTError
 import hmac
@@ -30,6 +30,7 @@ from google_service import append_candidate_to_google_sheet
 from webhook_service import trigger_deploy_hook
 from cloudinary_service import is_cloudinary_configured, upload_document_to_cloudinary
 from cache import get_cached, set_cached, invalidate_cache
+import spam_guard
 from models.career import (
     ApplicationReceipt, CandidateStatus,
     CareerCreate,
@@ -190,13 +191,14 @@ MAX_RESUME_SIZE = 10 * 1024 * 1024  # 10 MB limit
 
 
 @router.post("/upload-resume")
-async def upload_candidate_resume(file: UploadFile = File(...)):
+async def upload_candidate_resume(file: UploadFile = File(...), request: Request = None):
     """
     Direct candidate resume upload endpoint.
     Accepts PDF, DOC, DOCX up to 10MB.
     Uploads directly to Cloudinary CDN or saves safely to local storage,
     returning a clean secure URL.
     """
+    spam_guard.enforce_rate_limit("upload", request)
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
@@ -233,7 +235,7 @@ async def upload_candidate_resume(file: UploadFile = File(...)):
 
 
 @router.post("/apply", response_model=ApplicationReceipt, status_code=status.HTTP_201_CREATED)
-async def submit_job_application(payload: JobApplicationCreate):
+async def submit_job_application(payload: JobApplicationCreate, request: Request = None):
     """
     Candidate submits an application.
     - Zero-Storage: Resume URL points to Cloudinary CDN or Google Drive.
@@ -241,6 +243,13 @@ async def submit_job_application(payload: JobApplicationCreate):
     - Status set to 'Applied'.
     """
     data = payload.model_dump()
+    # Bot and spam protection (see spam_guard.py). Older pages without guard fields still work.
+    spam_guard.enforce_rate_limit("apply", request, str(payload.candidate_email))
+    if spam_guard.is_honeypot_tripped(data):
+        # Look like a normal success so bots learn nothing; nothing is saved or emailed.
+        return {"id": "0" * 24, "tracking_code": secrets.token_urlsafe(32), "status": "Applied"}
+    spam_guard.enforce_fill_time(data)
+    spam_guard.strip_guard_fields(data)
     if not ObjectId.is_valid(payload.job_id):
         raise HTTPException(400, "Please select a published opening.")
     job = await get_collection("careers").find_one({"_id": ObjectId(payload.job_id), "is_active": True})
